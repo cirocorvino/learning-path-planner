@@ -409,11 +409,13 @@ const RECONCILIATION_KIND_LABELS = {
     added_and_anticipated: 'Attività aggiunta e anticipo'
 };
 
-function buildReconciliationActivities(releasePlan, locale) {
+function buildReconciliationActivities(releasePlan, locale, weekStart, weekEnd) {
     const reconciliation = releasePlan?.scheduleReconciliation;
     if (!reconciliation) return [];
     const entryById = new Map(releasePlan.actualWorkLog.entries.map(entry => [entry.id, entry]));
-    return reconciliation.activities.map(activity => {
+    const overlapping = reconciliation.activities
+        .filter(activity => activity.startDate <= weekEnd && activity.endDate >= weekStart);
+    return overlapping.map(activity => {
         const entries = activity.entryIds.map(entryId => entryById.get(entryId)).filter(Boolean);
         const metrics = calculateActualEntriesMetrics(entries);
         const evidence = summarizeReconciliationEvidence(releasePlan, activity);
@@ -509,13 +511,12 @@ export function buildWeeklyActualWorkPresentation(
     weekStart,
     weekEnd,
     locale = 'it-IT',
-    outputTimeZone = 'Europe/Rome'
+    outputTimeZone = 'Europe/Rome',
+    actual = buildActualWorkLogPresentation(releasePlan, locale, outputTimeZone)
 ) {
-    const actual = buildActualWorkLogPresentation(releasePlan, locale, outputTimeZone);
     if (!actual) return null;
 
-    const reconciliationActivities = buildReconciliationActivities(releasePlan, locale)
-        .filter(activity => activity.startDate <= weekEnd && activity.endDate >= weekStart);
+    const reconciliationActivities = buildReconciliationActivities(releasePlan, locale, weekStart, weekEnd);
     const activityByEntryId = new Map();
     reconciliationActivities.forEach(activity => {
         activity.entryIds.forEach(entryId => activityByEntryId.set(entryId, activity));

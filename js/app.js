@@ -15,7 +15,6 @@ import {
     formatDate,
     formatDayName,
     formatDuration,
-    getModuleWeekAllocations,
     getTimelineMonths,
     getVisibleGanttModules,
     getWeekAgenda
@@ -188,6 +187,7 @@ const CONFIDENCE_LABELS = {
 
 let currentDatabase = null;
 let currentSchedule = null;
+let currentActualWorkLog = null;
 let currentDatabaseConfiguration = null;
 let selectedModuleId = null;
 let selectedActualWeekStart = null;
@@ -261,6 +261,7 @@ function renderStoreState(snapshot) {
     currentDatabaseConfiguration = snapshot.databaseConfiguration;
     if (!currentDatabase) return;
     currentSchedule = buildPlanSchedule(currentDatabase);
+    currentActualWorkLog = null;
 
     elements.databaseStatus.textContent = `${snapshot.dirty ? '● ' : '✓ '}${snapshot.status.message}`;
     elements.databaseStatus.dataset.level = snapshot.status.level;
@@ -429,6 +430,7 @@ function renderActualWorkLog(releasePlan, locale) {
         locale,
         currentDatabase.metadata.timeZone
     );
+    currentActualWorkLog = presentation;
     setHidden(elements.releaseActualWorkPanel, !presentation);
     if (!presentation) return;
 
@@ -1194,7 +1196,8 @@ function renderSelectedActualWeek() {
         week.startDate,
         week.endDate,
         locale,
-        currentDatabase.metadata.timeZone
+        currentDatabase.metadata.timeZone,
+        currentActualWorkLog
     );
     const selectedActivity = currentSchedule.actualActivities
         .find(activity => activity.id === selectedActualActivityId);
@@ -1264,7 +1267,7 @@ function renderSelectedWeek() {
         return;
     }
     selectedWeekIndex = Math.min(selectedWeekIndex, module.weeks - 1);
-    const agenda = getWeekAgenda(currentDatabase, selectedModuleId, selectedWeekIndex);
+    const agenda = getWeekAgenda(currentDatabase, selectedModuleId, selectedWeekIndex, currentSchedule);
     const locale = currentDatabase.metadata.locale;
 
     const heading = createElement('div', { className: 'section-heading' }, [
@@ -1418,22 +1421,10 @@ function renderSelectedWeek() {
         agendaGrid.append(dayCard);
     });
 
-    const weeklyActual = buildWeeklyActualWorkPresentation(
-        currentDatabase.releasePlan,
-        agenda.weekStart,
-        agenda.weekEnd,
-        locale,
-        currentDatabase.metadata.timeZone
-    );
-    const actualReplacesForecast = weeklyActual?.displayMode === 'actual';
-    const weeklyActualNode = actualReplacesForecast ? renderWeeklyActualWork(weeklyActual) : null;
-
+    // Scheduled modules start after the last attested week, selected above in its own view.
     elements.weekDetail.append(heading, tabs);
-    if (!actualReplacesForecast) {
-        if (snapshotNote) elements.weekDetail.append(snapshotNote);
-        elements.weekDetail.append(allocations, agendaGrid);
-    }
-    if (weeklyActualNode) elements.weekDetail.append(weeklyActualNode);
+    if (snapshotNote) elements.weekDetail.append(snapshotNote);
+    elements.weekDetail.append(allocations, agendaGrid);
     setHidden(elements.weekDetail, false);
 }
 

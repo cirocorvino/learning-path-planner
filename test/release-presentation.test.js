@@ -490,6 +490,16 @@ test('presenta nella settimana solo attività attestate, raggruppate per issue e
     assert.equal(presentation.days[1].groups[1].referenceText, 'Issue #199');
     assert.match(presentation.replanning.text, /previsto riduce.*anticipo.*aggiunta sposta/i);
 
+    const locale = 'it-IT';
+    const timeZone = 'America/New_York';
+    const actual = buildActualWorkLogPresentation(plan, locale, timeZone);
+    for (const [start, end] of [['2026-08-14', '2026-08-20'], ['2026-08-21', '2026-08-27']]) {
+        assert.deepEqual(
+            buildWeeklyActualWorkPresentation(plan, start, end, locale, timeZone, actual),
+            buildWeeklyActualWorkPresentation(plan, start, end, locale, timeZone)
+        );
+    }
+
     const future = buildWeeklyActualWorkPresentation(plan, '2026-08-24', '2026-08-30');
     assert.equal(future.empty, true);
     assert.equal(future.displayMode, 'forecast');
