@@ -380,8 +380,7 @@ export function buildPlanSchedule(database) {
     };
 }
 
-export function getModuleWeekAllocations(database, moduleId, weekIndex) {
-    const schedule = buildPlanSchedule(database);
+export function getModuleWeekAllocations(database, moduleId, weekIndex, schedule = buildPlanSchedule(database)) {
     const scheduledModule = schedule.modules.find(module => module.id === moduleId);
     const sourceModule = database.plan.modules.find(module => module.id === moduleId);
     if (!scheduledModule || !sourceModule || sourceModule.mode === 'buffer') return [];
@@ -449,14 +448,13 @@ function distributeAllocationsToSessions(days, allocations, isBuffer) {
     });
 }
 
-export function getWeekAgenda(database, moduleId, weekIndex) {
-    const schedule = buildPlanSchedule(database);
+export function getWeekAgenda(database, moduleId, weekIndex, schedule = buildPlanSchedule(database)) {
     const module = schedule.modules.find(item => item.id === moduleId);
     if (!module || weekIndex < 0 || weekIndex >= module.weeks) return null;
 
     const weekStart = addDays(parseIsoDate(module.startDate), weekIndex * 7);
     const days = getWeekTemplateForStart(database, weekStart);
-    const allocations = getModuleWeekAllocations(database, moduleId, weekIndex);
+    const allocations = getModuleWeekAllocations(database, moduleId, weekIndex, schedule);
     distributeAllocationsToSessions(days, allocations, module.mode === 'buffer');
 
     return {

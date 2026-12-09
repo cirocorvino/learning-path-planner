@@ -2785,8 +2785,7 @@
             };
         }
 
-        function getModuleWeekAllocations(database, moduleId, weekIndex) {
-            const schedule = buildPlanSchedule(database);
+        function getModuleWeekAllocations(database, moduleId, weekIndex, schedule = buildPlanSchedule(database)) {
             const scheduledModule = schedule.modules.find(module => module.id === moduleId);
             const sourceModule = database.plan.modules.find(module => module.id === moduleId);
             if (!scheduledModule || !sourceModule || sourceModule.mode === 'buffer') return [];
@@ -2854,14 +2853,13 @@
             });
         }
 
-        function getWeekAgenda(database, moduleId, weekIndex) {
-            const schedule = buildPlanSchedule(database);
+        function getWeekAgenda(database, moduleId, weekIndex, schedule = buildPlanSchedule(database)) {
             const module = schedule.modules.find(item => item.id === moduleId);
             if (!module || weekIndex < 0 || weekIndex >= module.weeks) return null;
 
             const weekStart = addDays(parseIsoDate(module.startDate), weekIndex * 7);
             const days = getWeekTemplateForStart(database, weekStart);
-            const allocations = getModuleWeekAllocations(database, moduleId, weekIndex);
+            const allocations = getModuleWeekAllocations(database, moduleId, weekIndex, schedule);
             distributeAllocationsToSessions(days, allocations, module.mode === 'buffer');
 
             return {
@@ -3316,11 +3314,13 @@
             added_and_anticipated: 'Attività aggiunta e anticipo'
         };
 
-        function buildReconciliationActivities(releasePlan, locale) {
+        function buildReconciliationActivities(releasePlan, locale, weekStart, weekEnd) {
             const reconciliation = releasePlan?.scheduleReconciliation;
             if (!reconciliation) return [];
             const entryById = new Map(releasePlan.actualWorkLog.entries.map(entry => [entry.id, entry]));
-            return reconciliation.activities.map(activity => {
+            const overlapping = reconciliation.activities
+                .filter(activity => activity.startDate <= weekEnd && activity.endDate >= weekStart);
+            return overlapping.map(activity => {
                 const entries = activity.entryIds.map(entryId => entryById.get(entryId)).filter(Boolean);
                 const metrics = calculateActualEntriesMetrics(entries);
                 const evidence = summarizeReconciliationEvidence(releasePlan, activity);
@@ -3416,13 +3416,12 @@
             weekStart,
             weekEnd,
             locale = 'it-IT',
-            outputTimeZone = 'Europe/Rome'
+            outputTimeZone = 'Europe/Rome',
+            actual = buildActualWorkLogPresentation(releasePlan, locale, outputTimeZone)
         ) {
-            const actual = buildActualWorkLogPresentation(releasePlan, locale, outputTimeZone);
             if (!actual) return null;
 
-            const reconciliationActivities = buildReconciliationActivities(releasePlan, locale)
-                .filter(activity => activity.startDate <= weekEnd && activity.endDate >= weekStart);
+            const reconciliationActivities = buildReconciliationActivities(releasePlan, locale, weekStart, weekEnd);
             const activityByEntryId = new Map();
             reconciliationActivities.forEach(activity => {
                 activity.entryIds.forEach(entryId => activityByEntryId.set(entryId, activity));
@@ -4440,6 +4439,7 @@
 
         let currentDatabase = null;
         let currentSchedule = null;
+        let currentActualWorkLog = null;
         let currentDatabaseConfiguration = null;
         let selectedModuleId = null;
         let selectedActualWeekStart = null;
@@ -4513,6 +4513,7 @@
             currentDatabaseConfiguration = snapshot.databaseConfiguration;
             if (!currentDatabase) return;
             currentSchedule = buildPlanSchedule(currentDatabase);
+            currentActualWorkLog = null;
 
             elements.databaseStatus.textContent = `${snapshot.dirty ? '● ' : '✓ '}${snapshot.status.message}`;
             elements.databaseStatus.dataset.level = snapshot.status.level;
@@ -4681,6 +4682,7 @@
                 locale,
                 currentDatabase.metadata.timeZone
             );
+            currentActualWorkLog = presentation;
             setHidden(elements.releaseActualWorkPanel, !presentation);
             if (!presentation) return;
 
@@ -5446,7 +5448,8 @@
                 week.startDate,
                 week.endDate,
                 locale,
-                currentDatabase.metadata.timeZone
+                currentDatabase.metadata.timeZone,
+                currentActualWorkLog
             );
             const selectedActivity = currentSchedule.actualActivities
                 .find(activity => activity.id === selectedActualActivityId);
@@ -5516,7 +5519,7 @@
                 return;
             }
             selectedWeekIndex = Math.min(selectedWeekIndex, module.weeks - 1);
-            const agenda = getWeekAgenda(currentDatabase, selectedModuleId, selectedWeekIndex);
+            const agenda = getWeekAgenda(currentDatabase, selectedModuleId, selectedWeekIndex, currentSchedule);
             const locale = currentDatabase.metadata.locale;
 
             const heading = createElement('div', { className: 'section-heading' }, [
@@ -5670,22 +5673,10 @@
                 agendaGrid.append(dayCard);
             });
 
-            const weeklyActual = buildWeeklyActualWorkPresentation(
-                currentDatabase.releasePlan,
-                agenda.weekStart,
-                agenda.weekEnd,
-                locale,
-                currentDatabase.metadata.timeZone
-            );
-            const actualReplacesForecast = weeklyActual?.displayMode === 'actual';
-            const weeklyActualNode = actualReplacesForecast ? renderWeeklyActualWork(weeklyActual) : null;
-
+            // Scheduled modules start after the last attested week, selected above in its own view.
             elements.weekDetail.append(heading, tabs);
-            if (!actualReplacesForecast) {
-                if (snapshotNote) elements.weekDetail.append(snapshotNote);
-                elements.weekDetail.append(allocations, agendaGrid);
-            }
-            if (weeklyActualNode) elements.weekDetail.append(weeklyActualNode);
+            if (snapshotNote) elements.weekDetail.append(snapshotNote);
+            elements.weekDetail.append(allocations, agendaGrid);
             setHidden(elements.weekDetail, false);
         }
 

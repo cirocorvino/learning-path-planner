@@ -59,6 +59,25 @@ test('costruisce un Gantt sequenziale con una settimana buffer', () => {
     assert.deepEqual(schedule.modules.map(module => module.weeks), [1, 1, 1]);
 });
 
+test('riusa il Gantt della vista senza ricalcolarlo e legge il residuo aggiornato', () => {
+    const value = database();
+    const moduleId = 'foundations';
+    const before = buildPlanSchedule(value);
+    const expected = getWeekAgenda(value, moduleId, 0);
+    const noRebuild = { ...value, plan: { ...value.plan } };
+    Object.defineProperty(noRebuild.plan, 'startDate', {
+        get: () => { throw new Error('Il dettaglio non deve ricalcolare il piano'); }
+    });
+    assert.deepEqual(getWeekAgenda(noRebuild, moduleId, 0, before), expected);
+    assert.deepEqual(getModuleWeekAllocations(noRebuild, moduleId, 0, before), expected.allocations);
+    const removed = expected.allocations[0].topicId;
+    value.state.progress[removed] = { completedMinutes: 0, completed: true };
+    const after = buildPlanSchedule(value);
+    const agenda = getWeekAgenda(value, moduleId, 0, after);
+    assert.deepEqual(agenda, getWeekAgenda(value, moduleId, 0));
+    assert(!agenda?.allocations.some(allocation => allocation.topicId === removed));
+});
+
 test('porta avanti il forecast disatteso e pianifica soltanto i minuti residui', () => {
     const value = database();
     value.state.progress = {
