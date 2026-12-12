@@ -7,9 +7,9 @@
         const PLAN_KIND = 'learning-plan';
         const SCHEMA_VERSION = 2;
         const RELEASE_DATABASE_SCHEMA_VERSION = 3;
-        const RELEASE_PLAN_SCHEMA_VERSION = 6;
+        const RELEASE_PLAN_SCHEMA_VERSION = 8;
 
-        const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, RELEASE_PLAN_SCHEMA_VERSION];
+        const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, 7, RELEASE_PLAN_SCHEMA_VERSION];
         const RELEASE_SCHEDULE_MODES = ['clock_slots', 'abstract_weekly_capacity'];
         const RELEASE_EFFORT_UNITS = ['clock_minutes', 'agentic_equivalent_minutes'];
         const RELEASE_COMPARISON_STATUSES = ['changed', 'unchanged', 'not_comparable'];
@@ -1511,6 +1511,35 @@
             };
         }
 
+        function normalizeIssueTrace(input, topicIds, workPackageIds) {
+            const path = 'releasePlan.issueTrace';
+            const source = requireObject(input, path);
+            const numbers = (values, at) => [...new Set(requireArray(values, at).map((value, index) => {
+                if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${at}[${index}] deve essere un numero GitHub positivo.`);
+                return value;
+            }))];
+            const topicIssues = requireArray(source.topicIssues, `${path}.topicIssues`).map((row, index) => {
+                const at = `${path}.topicIssues[${index}]`;
+                requireObject(row, at);
+                const topicId = validId(row.topicId, `${at}.topicId`);
+                if (!topicIds.has(topicId)) throw new Error(`${at}: argomento sconosciuto ${topicId}.`);
+                return { topicId, issueNumbers: numbers(row.issueNumbers, `${at}.issueNumbers`) };
+            });
+            uniqueIds(topicIssues.map(row => ({ id: row.topicId })), `${path}.topicIssues`);
+            const pullRequests = requireArray(source.pullRequests, `${path}.pullRequests`).map((row, index) => {
+                const at = `${path}.pullRequests[${index}]`;
+                requireObject(row, at);
+                const [number] = numbers([row.number], at);
+                const linked = [...new Set(requireArray(row.workPackageIds, `${at}.workPackageIds`))];
+                for (const id of linked) {
+                    if (!workPackageIds.has(id)) throw new Error(`${at}: work package sconosciuto ${id}.`);
+                }
+                return { number, issueNumbers: numbers(row.issueNumbers, `${at}.issueNumbers`), workPackageIds: linked };
+            });
+            uniqueIds(pullRequests.map(row => ({ id: row.number })), `${path}.pullRequests`);
+            return { topicIssues, pullRequests };
+        }
+
         function normalizeReleasePlan(input, topicIds, moduleIds) {
             const source = requireObject(input, 'releasePlan');
             const releasePlanSchemaVersion = Number(source.schemaVersion);
@@ -1778,6 +1807,9 @@
                 return normalized;
             });
             uniqueIds(workPackages, 'releasePlan.workPackages');
+            const issueTrace = releasePlanSchemaVersion >= 7
+                ? normalizeIssueTrace(source.issueTrace, topicIds, new Set(workPackages.map(wp => wp.id)))
+                : null;
             const workPackageIds = new Set(workPackages.map(workPackage => workPackage.id));
             workPackages.forEach((workPackage, index) => {
                 workPackage.dependencies.forEach(dependency => {
@@ -1902,6 +1934,15 @@
                 });
             }
 
+            function linkedWorkPackages(item, path) {
+                if (releasePlanSchemaVersion < 8) return {};
+                const ids = normalizeStringList(item.workPackageIds ?? [], `${path}.workPackageIds`, 120);
+                if (new Set(ids).size !== ids.length || ids.some(id => !workPackageIds.has(id))) {
+                    throw new Error(`${path}.workPackageIds contiene un WP sconosciuto o duplicato.`);
+                }
+                return { workPackageIds: ids };
+            }
+
             const gates = requireArray(source.gates, 'releasePlan.gates').map((gate, index) => {
                 const path = `releasePlan.gates[${index}]`;
                 requireObject(gate, path);
@@ -1916,6 +1957,7 @@
                     status: validStatus(gate.status, `${path}.status`),
                     owner: requiredString(gate.owner, `${path}.owner`, 160),
                     requiredFor,
+                    ...linkedWorkPackages(gate, path),
                     criteria: normalizeStringList(gate.criteria, `${path}.criteria`, 1000),
                     evidence: normalizeStringList(gate.evidence, `${path}.evidence`, 1000),
                     decision: optionalString(gate.decision, 1000),
@@ -1983,6 +2025,7 @@
                     kind: requiredString(milestone.kind, `${path}.kind`, 80),
                     forecastId,
                     gateIds: milestoneGateIds,
+                    ...linkedWorkPackages(milestone, path),
                     description: requiredString(milestone.description, `${path}.description`, 1000)
                 };
             });
@@ -2115,6 +2158,7 @@
                 schemaVersion: releasePlanSchemaVersion,
                 sourceSnapshot,
                 ...(hasSnapshotComparison ? { latestComparison } : {}),
+                ...(issueTrace ? { issueTrace } : {}),
                 methodology,
                 capacity,
                 scopes,
@@ -2473,7 +2517,8 @@
                 segments.push({
                     id: `${year}-${String(month).padStart(2, '0')}`,
                     label,
-                    displayLabel: month === 1 ? `${label} ${year}` : label,
+                    displayLabel: month === 1 ? `${label} ${String(year).slice(-2)}` : label,
+                    compactLabel: month === 1 ? `${label[0]} ${String(year).slice(-2)}` : label,
                     fullLabel: longFormatter.format(cursor),
                     year,
                     month,
@@ -2821,6 +2866,59 @@
             return allocations;
         }
 
+        function buildReleaseTopicNavigation(database, schedule) {
+            const release = database.releasePlan;
+            const topics = new Map();
+            const activities = new Map();
+            if (!release) return { topics, activities };
+            for (const module of database.plan.modules) for (const topic of module.topics) {
+                topics.set(topic.id, {
+                    id: topic.id, title: topic.title, moduleId: module.id, moduleTitle: module.title,
+                    completed: Boolean(database.state.progress[topic.id]?.completed),
+                    workPackageIds: [], planned: null, history: null
+                });
+            }
+            for (const wp of release.workPackages) for (const id of new Set(wp.topicIds)) {
+                topics.get(id)?.workPackageIds.push(wp.id);
+            }
+            for (const module of getVisibleGanttModules(schedule)) for (let weekIndex = 0; weekIndex < module.weeks; weekIndex++) {
+                for (const allocation of getModuleWeekAllocations(database, module.id, weekIndex, schedule)) {
+                    const topic = topics.get(allocation.topicId);
+                    topic.planned ??= { weekIndex };
+                }
+            }
+            const entries = release.actualWorkLog?.entries || [];
+            const entryById = new Map(entries.map(entry => [entry.id, entry]));
+            const activityByEntryId = new Map();
+            const weekOf = date => schedule.actualWeeks.find(week => week.startDate <= date && date <= week.endDate);
+            for (const activity of schedule.actualActivities) {
+                const wpIds = new Set();
+                for (const id of activity.sourceTopicIds) {
+                    topics.get(id)?.workPackageIds.forEach(wpId => wpIds.add(wpId));
+                }
+                const activityEntries = activity.entryIds.map(id => entryById.get(id)).filter(Boolean);
+                for (const entry of activityEntries) {
+                    activityByEntryId.set(entry.id, activity.id);
+                    entry.workPackageIds.forEach(id => wpIds.add(id));
+                }
+                activities.set(activity.id, { workPackageIds: [...wpIds] });
+                const placed = activityEntries.find(entry => weekOf(entry.date) && entry.timing.kind !== 'open_interval');
+                if (!placed) continue;
+                for (const id of activity.sourceTopicIds) {
+                    const topic = topics.get(id);
+                    if (topic) topic.history ??= { weekStart: weekOf(placed.date).startDate, activityId: activity.id };
+                }
+            }
+            for (const entry of entries) {
+                const topic = topics.get(entry.topicId);
+                const week = entry.topicId && weekOf(entry.date);
+                if (topic && week && entry.timing.kind !== 'open_interval' && !topic.history?.entryId) {
+                    topic.history = { weekStart: week.startDate, activityId: activityByEntryId.get(entry.id), entryId: entry.id, date: entry.date };
+                }
+            }
+            return { topics, activities };
+        }
+
         function distributeAllocationsToSessions(days, allocations, isBuffer) {
             const queue = allocations.map(allocation => ({ ...allocation, remaining: allocation.minutes }));
 
@@ -2905,7 +3003,7 @@
             }).format(date);
         }
 
-        return { parseIsoDate, toIsoDate, addDays, daysBetween, getTimelineMonths, minutesBetween, effectiveTopicMinutes, moduleEffectiveMinutes, remainingTopicMinutes, moduleRemainingMinutes, getWeeklyCapacity, getWeekTemplateForStart, getWeekCapacity, buildPlanSchedule, getActualWorkWeeks, getReconciledActualActivities, getVisibleGanttModules, getForecastStartDate, getModuleWeekAllocations, getWeekAgenda, formatDuration, formatDate, formatDayName };
+        return { parseIsoDate, toIsoDate, addDays, daysBetween, getTimelineMonths, minutesBetween, effectiveTopicMinutes, moduleEffectiveMinutes, remainingTopicMinutes, moduleRemainingMinutes, getWeeklyCapacity, getWeekTemplateForStart, getWeekCapacity, buildPlanSchedule, buildReleaseTopicNavigation, getActualWorkWeeks, getReconciledActualActivities, getVisibleGanttModules, getForecastStartDate, getModuleWeekAllocations, getWeekAgenda, formatDuration, formatDate, formatDayName };
     })();
 
     const releasePresentationApi = (() => {
@@ -3043,23 +3141,6 @@
             return `${startText}–${endText} · ${formatElapsedSeconds(elapsedSeconds)}${isSplit ? ' · quota del giorno' : ''}`;
         }
 
-        function dayClockText(entry, dayDate, locale) {
-            const timing = entry.timing;
-            if (timing.kind === 'unplaced_duration') return 'Durata non collocata';
-            if (timing.kind === 'open_interval') {
-                return `Dalle ${formatClockMinute(timing.startAt, locale, timing.timeZone)} · in corso`;
-            }
-            const startDate = timing.startAt.slice(0, 10);
-            const endDate = timing.endAt.slice(0, 10);
-            const startText = dayDate === startDate
-                ? formatClockMinute(timing.startAt, locale, timing.timeZone)
-                : '00:00';
-            const endText = dayDate === endDate
-                ? formatClockMinute(timing.endAt, locale, timing.timeZone)
-                : '24:00';
-            return `${startText}–${endText}`;
-        }
-
         function dayClockBounds(entry, dayDate, locale) {
             const timing = entry.timing;
             if (timing.kind === 'unplaced_duration') return { startText: '', endText: '' };
@@ -3115,11 +3196,10 @@
                 dayElapsedSeconds,
                 dayElapsedText: formatElapsedSeconds(dayElapsedSeconds),
                 dayTimingText: dayTimingText(entry, dayDate, dayElapsedSeconds, locale),
-                dayClockText: dayClockText(entry, dayDate, locale),
                 dayClockStartText: clockBounds.startText,
                 dayClockEndText: clockBounds.endText,
                 references: entry.references.map(reference => ({ ...reference })),
-                referencesText: entry.references.map(reference => `${reference.kind.toUpperCase()} ${reference.reference}`).join(' · '),
+                referencesText: entry.references.map(referenceLabel).join(' · '),
                 workPackagesText: entry.workPackageIds
                     .map(workPackageId => workPackageById.get(workPackageId)?.title || workPackageId)
                     .join(' · '),
@@ -3295,12 +3375,47 @@
         }
 
         function referenceLabel(reference) {
-            const kind = reference.kind === 'pr'
-                ? 'PR'
-                : reference.kind === 'issue'
-                    ? 'Issue'
-                    : reference.kind.toUpperCase();
-            return `${kind} ${reference.reference}`;
+            if (reference.kind === 'task') return `TASK ${reference.reference}`;
+            const label = reference.kind === 'pr' ? 'PR' : 'Issue';
+            const value = reference.reference.replace(/^(?:(?:issues?|pr)\s+)+/i, '');
+            return `${label} ${value}`;
+        }
+
+        function githubReference(repository, kind, number) {
+            if (!/^[a-z\d][a-z\d-]*\/[a-z\d][a-z\d_.-]*$/i.test(repository ?? '') ||
+                !Number.isSafeInteger(number) || number <= 0) return null;
+            return {
+                label: `${kind === 'pr' ? 'PR' : 'Issue'} #${number}`,
+                href: `https://github.com/${repository}/${kind === 'pr' ? 'pull' : 'issues'}/${number}`,
+                repository, kind, number
+            };
+        }
+
+        function referenceLinks(releasePlan, reference) {
+            const repository = releasePlan?.sourceSnapshot?.repository;
+            const value = reference.reference.replace(/^(?:(?:issues?|pr)\s+)+/i, '').trim();
+            const external = /^learning-path-planner#([1-9]\d*)$/i.exec(value);
+            if (external && reference.kind === 'pr' && /^cirocorvino\/BlazorProfAssistant$/i.test(repository ?? '')) {
+                const link = githubReference('cirocorvino/learning-path-planner', 'pr', Number(external[1]));
+                return link ? [{ ...link, label: `Planner ${link.label}` }] : [];
+            }
+            if (!/^#\d+(?:\s*\/\s*#\d+)*$/.test(value)) return [];
+            return [...value.matchAll(/#(\d+)/g)]
+                .map(match => githubReference(repository, reference.kind, Number(match[1]))).filter(Boolean);
+        }
+
+        function topicIssueLinks(releasePlan, topicId) {
+            const numbers = releasePlan?.issueTrace?.topicIssues.find(row => row.topicId === topicId)?.issueNumbers ?? [];
+            return numbers.map(number => githubReference(releasePlan.sourceSnapshot.repository, 'issue', number)).filter(Boolean);
+        }
+
+        function workPackageIssueLinks(releasePlan, workPackage) {
+            const numbers = new Set(workPackage.issueRefs.flatMap(value => {
+                const group = /^(#\d+(?:\/#\d+)*)$/.exec(value)?.[1]
+                    || /\b(?:issues?|programma)\s+(#\d+(?:\s*\/\s*#\d+)*)/i.exec(value)?.[1];
+                return group ? [...group.matchAll(/#(\d+)/g)].map(match => Number(match[1])) : [];
+            }));
+            return [...numbers].map(number => githubReference(releasePlan.sourceSnapshot.repository, 'issue', number)).filter(Boolean);
         }
 
         function uniqueText(values) {
@@ -3354,8 +3469,11 @@
             });
         }
 
-        function groupWeeklyEntries(entries, activityByEntryId) {
+        function groupWeeklyEntries(entries, activityByEntryId, releasePlan) {
             const groups = new Map();
+            const repository = releasePlan.sourceSnapshot?.repository;
+            const relations = new Map(releasePlan.issueTrace?.pullRequests.map(row => [row.number, row]) ?? []);
+            const wpTitles = new Map(releasePlan.workPackages.map(wp => [wp.id, wp.title]));
             entries.forEach(entry => {
                 const activity = activityByEntryId.get(entry.id) || null;
                 const deliveryReferences = entry.references.filter(reference => ['issue', 'pr'].includes(reference.kind));
@@ -3364,6 +3482,17 @@
                     : `task:${entry.roleTask}`;
                 const key = `${activity?.id || 'unclassified'}|${referenceKey}`;
                 if (!groups.has(key)) {
+                    const references = deliveryReferences.map(reference => ({ reference, links: referenceLinks(releasePlan, reference) }));
+                    const links = [...new Map(references.flatMap(item => item.links).map(link => [link.href, link])).values()];
+                    const relatedPullRequests = links.flatMap(link => {
+                        if (link.kind !== 'pr' || link.repository !== repository) return [];
+                        const row = relations.get(link.number);
+                        return row ? [{
+                            link,
+                            issues: row.issueNumbers.map(number => githubReference(repository, 'issue', number)).filter(Boolean),
+                            workPackages: row.workPackageIds.map(id => wpTitles.get(id)).filter(Boolean)
+                        }] : [];
+                    });
                     groups.set(key, {
                         key,
                         activityId: activity?.id || '',
@@ -3373,10 +3502,14 @@
                         referenceText: deliveryReferences.length
                             ? deliveryReferences.map(referenceLabel).join(' · ')
                             : entry.roleTask,
+                        links,
+                        unlinkedReferences: references.filter(item => !item.links.length).map(item => referenceLabel(item.reference)),
+                        relatedPullRequests,
                         topics: [],
                         descriptions: [],
                         roles: [],
                         workPackages: [],
+                        workPackageIds: new Set(),
                         elapsedSeconds: 0,
                         openEntryCount: 0,
                         intervals: [],
@@ -3388,13 +3521,13 @@
                 group.descriptions.push(entry.description);
                 group.roles.push(entry.roleTask);
                 group.workPackages.push(entry.workPackagesText);
+                entry.workPackageIds?.forEach(id => group.workPackageIds.add(id));
                 group.elapsedSeconds += entry.dayElapsedSeconds;
                 if (entry.timingKind === 'open_interval') group.openEntryCount += 1;
                 group.intervals.push({
                     id: entry.id,
                     roleTask: entry.roleTask,
                     timingText: entry.dayTimingText,
-                    clockText: entry.dayClockText,
                     description: entry.description,
                     status: entry.status
                 });
@@ -3406,9 +3539,21 @@
                 descriptionText: uniqueText(group.descriptions).join(' '),
                 rolesText: uniqueText(group.roles).join(' · '),
                 workPackagesText: uniqueText(group.workPackages).join(' · '),
-                elapsedText: formatElapsedSeconds(group.elapsedSeconds),
-                timingLines: uniqueText(group.intervals.map(interval => interval.clockText))
+                workPackageIds: [...group.workPackageIds],
+                elapsedText: formatElapsedSeconds(group.elapsedSeconds)
             })).sort((left, right) => left.firstTimingKey.localeCompare(right.firstTimingKey));
+        }
+
+        function attestedDaySpan(entries) {
+            const closed = entries.filter(entry => entry.timingKind === 'clock_interval');
+            const first = bounds => bounds.reduce((result, value) => !result || value < result ? value : result, '');
+            if (closed.length) {
+                const start = first(closed.map(entry => entry.dayClockStartText));
+                const end = closed.reduce((result, entry) => entry.dayClockEndText > result ? entry.dayClockEndText : result, '');
+                return `Fascia attestata ${start}–${end}`;
+            }
+            const open = first(entries.filter(entry => entry.timingKind === 'open_interval').map(entry => entry.dayClockStartText));
+            return open ? `Avvio attestato ${open} · in corso` : 'Fascia non attestata';
         }
 
         function buildWeeklyActualWorkPresentation(
@@ -3432,7 +3577,8 @@
                 .map(day => ({
                     ...day,
                     dayName: formatDayName(parseIsoDate(day.date), locale),
-                    groups: groupWeeklyEntries(day.entries, activityByEntryId)
+                    clockSpan: attestedDaySpan(day.entries),
+                    groups: groupWeeklyEntries(day.entries, activityByEntryId, releasePlan)
                 }));
             const taskElapsedSeconds = days.reduce(
                 (total, day) => total + day.entries.reduce((dayTotal, entry) => dayTotal + entry.dayElapsedSeconds, 0),
@@ -3541,7 +3687,7 @@
             };
         }
 
-        return { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection };
+        return { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks };
     })();
 
     const configurationApi = (() => {
@@ -4279,14 +4425,321 @@
         return { PlannerStore, plannerStore };
     })();
 
+    const releaseGuideApi = (() => {
+        const releaseGuide = {
+            plannerOverview: {
+                title: 'Riepilogo',
+                tooltip: 'Quanto lavoro resta in calendario e fino a dove arriva il Gantt.',
+                question: 'Quanto lavoro resta e fino a quando è pianificato?',
+                explanation: [
+                    'Impegno totale è la somma del lavoro ancora allocato nel Gantt. Per ProfAssistant sono ore-equivalenti di pianificazione, non le ore già osservate e nemmeno le ore di presenza di una persona.',
+                    'Capacità settimanale è quanto lavoro il piano può allocare in una settimana. Durata e Conclusione stimata descrivono il calendario risultante. Non dicono quando il prodotto potrà essere rilasciato: per quello contano anche le verifiche e le attese, raccolte in Previsioni e Gate.'
+                ],
+                example: {
+                    title: 'Capire quanto è impegnato il calendario',
+                    steps: [
+                        'Apri Sezioni → Riepilogo e leggi insieme Impegno totale e Capacità settimanale.',
+                        'Guarda Durata e Conclusione stimata, poi apri Gantt per vedere dove cade l’ultimo modulo. Questa è la fine del lavoro schedulato, non la data del lancio.'
+                    ]
+                }
+            },
+            releaseDashboardTitle: {
+                title: 'Stato del rilascio',
+                tooltip: 'Fonte delle informazioni e capacità usata per pianificare.',
+                question: 'A quale versione si riferisce il piano che sto leggendo?',
+                explanation: [
+                    'L’intestazione indica la versione del codice presa come riferimento, la data della verifica e lo stato di pubblicazione del piano. Sono informazioni sulla fonte dei dati: un piano ben verificato o pubblicato non rende da solo il prodotto pronto.',
+                    'Le ore lorde indicano la capacità complessiva considerata; la parte pianificata alimenta il calendario e la riserva rimane disponibile per gli imprevisti. Non sommare la riserva alle ore già allocabili.'
+                ],
+                example: {
+                    title: 'Verificare se due persone stanno leggendo la stessa fotografia',
+                    steps: [
+                        'In Stato del rilascio confronta con l’altra persona la riga del repository, il codice della versione e la data dopo stato verificato.',
+                        'Se le fonti coincidono, confronta le ore pianificate e di riserva. Se la fonte è diversa, vai a Che cosa è cambiato prima di discutere una differenza nei numeri.'
+                    ]
+                }
+            },
+            releaseScopeCards: {
+                title: 'Perimetri',
+                tooltip: 'Che cosa comprende ciascun rilascio, quanto è fatto e se si può procedere.',
+                question: 'Il pilot e il lancio pubblico misurano la stessa cosa?',
+                explanation: [
+                    'Il perimetro è l’insieme delle funzioni incluse: Pilot v1 è la prova controllata, MVP pubblico v1 è la prima versione pubblica e Visione completa nota comprende anche le estensioni future già individuate.',
+                    'La completezza risponde a «quanto è già fatto di ciò che questo rilascio richiede?». L’ampiezza risponde a «quanta parte della Visione comprende questo rilascio?». L’idoneità al rilascio risponde a una terza domanda: «sono state verificate tutte le condizioni per procedere?». Le tre misure non sono intercambiabili.'
+                ],
+                example: {
+                    title: 'Posso avviare il pilot?',
+                    steps: [
+                        'In Perimetri confronta Pilot v1 e MVP pubblico v1: leggi sia avanzamento sia ampiezza. Il pubblico include più lavoro, anche ancora da fare, quindi può mostrare un avanzamento più basso senza che sia andato perso alcun risultato.',
+                        'Nella scheda Pilot v1 leggi la riga sulla readiness per capire se il pilot è pronto.',
+                        'Se la scheda indica che non è pronto, apri Gate e cerca Readiness pilot controllato: i criteri e le evidenze mancanti spiegano che cosa bisogna verificare prima di procedere.'
+                    ]
+                }
+            },
+            releaseMetricSemantics: {
+                title: 'Come leggere queste misure',
+                tooltip: 'Perché percentuali, ore e condizioni di rilascio non sono la stessa misura.',
+                question: 'Perché la percentuale non corrisponde alle ore lavorate?',
+                explanation: [
+                    'Un work package (WP) è un’area di lavoro con un risultato definito. Il suo peso funzionale indica quanto conta quel risultato nel piano. La completezza combina il peso e lo stato dei risultati inclusi; le ore servono invece a programmare il lavoro.',
+                    'La percentuale accanto a un’attività settimanale descrive lo stato del suo WP alla data indicata, non quanto si è fatto in quella settimana. Un gate è un insieme di condizioni da verificare prima di procedere: se ne resta aperto uno obbligatorio, una percentuale alta non basta.'
+                ],
+                example: {
+                    title: 'Leggere una scheda in una settimana futura',
+                    steps: [
+                        'Apri dal Gantt una barra di un modulo futuro e scegli un’attività nel Dettaglio settimanale.',
+                        'Leggi Ore pianificate per quella settimana e apri Stato WP oggi per vedere lo stato e la sua data. La seconda misura non è prevista in aumento soltanto perché la settimana è più avanti.'
+                    ]
+                }
+            },
+            releaseChangesTitle: {
+                title: 'Che cosa è cambiato',
+                tooltip: 'Le differenze fra le due versioni indicate, compreso ciò che non è cambiato.',
+                question: 'Che cosa è cambiato dall’ultima versione con cui stiamo facendo il confronto?',
+                explanation: [
+                    'Il periodo all’inizio indica esattamente le due fotografie messe a confronto. La sezione rende esplicito che cosa è variato, che cosa è rimasto uguale e che cosa non può essere confrontato alle stesse condizioni.',
+                    'Una variazione di ore non equivale a una variazione della data di lancio: si può togliere dal calendario un lavoro già svolto senza spostare un’attesa o chiudere una verifica. Per ricostruire decisioni più vecchie, usa Storico.'
+                ],
+                example: {
+                    title: 'Spiegare perché il lavoro residuo è sceso ma le finestre no',
+                    steps: [
+                        'In Che cosa è cambiato leggi prima gli estremi del confronto, poi espandi la voce del Gantt e confronta Prima e Ora.',
+                        'Nel piano ProfAssistant, usa il confronto sul residuo per vedere il lavoro tolto dal calendario; nella voce Previsioni verifica se le finestre di rilascio sono rimaste invariate.'
+                    ]
+                }
+            },
+            releaseStateTitle: {
+                title: 'Che cosa significa oggi',
+                tooltip: 'Che cosa si può usare adesso, che cosa manca e qual è il prossimo passo.',
+                question: 'Che cosa posso provare oggi e che cosa non posso ancora promettere?',
+                explanation: [
+                    'Già utilizzabile elenca i risultati osservati, con il loro contesto. Parziale o dormiente raccoglie ciò che esiste solo in parte oppure non è attivo. Una funzione provata nell’ambiente di sviluppo non è automaticamente disponibile in produzione.',
+                    'Blocca il prossimo gate e Prossimo passo aiutano a scegliere che cosa verificare adesso. Per conoscere la condizione precisa del via libera, apri la voce corrispondente in Gate.'
+                ],
+                example: {
+                    title: 'Distinguere una prova di sviluppo da un pilot',
+                    steps: [
+                        'Apri Che cosa significa oggi e cerca la ripresa del colloquio in Già utilizzabile. Leggi in quale ambiente è stata provata.',
+                        'Confrontala con Blocca il prossimo gate: un colloquio riprendibile in sviluppo non sostituisce le verifiche per utenti reali. Parti da Prossimo passo per capire che prova chiedere al team.'
+                    ]
+                }
+            },
+            criticalPathTitle: {
+                title: 'Percorso critico',
+                tooltip: 'Le dipendenze che fanno slittare una tappa e i lavori che possono affiancarle.',
+                question: 'Che cosa deve succedere prima, e che cosa può andare avanti in parallelo?',
+                explanation: [
+                    'Il percorso critico evidenzia dipendenze che condizionano le prossime tappe. Non è un elenco di tutto il lavoro e non dice che ogni attività debba aspettare la precedente. Un filone può avanzare in parallelo e dover comunque essere pronto quando confluisce in una verifica comune.',
+                    'Per decidere se aspettare o procedere, leggi la sequenza e il punto di convergenza; apri il work package interessato per trovare il suo residuo e le dipendenze decisive. Lo stato percentuale descrive il WP, non il peso del ritardo.'
+                ],
+                example: {
+                    title: 'Capire quale prova è prematura',
+                    steps: [
+                        'Apri Percorso critico e leggi la sequenza relativa alla ricerca dei percorsi nel prototipo: prima le verifiche tecniche, poi la calibrazione della qualità, infine la prova integrata.',
+                        'Confronta la sequenza con i filoni che convergono nei gate. Una verifica operativa può avanzare nel frattempo; una prova integrata non sostituisce la calibrazione che deve precederla.'
+                    ]
+                }
+            },
+            forecastTitle: {
+                title: 'Previsioni',
+                tooltip: 'Finestre possibili per il pilot e il lancio, non date confermate.',
+                question: 'Quale finestra posso usare per programmare il pilot?',
+                explanation: [
+                    'Il minimo teorico è lo scenario più rapido se le condizioni si allineano. La finestra realistica è il riferimento di lavoro; quella prudenziale considera più margine per ritardi o verifiche. Sono previsioni, non un impegno.',
+                    'Le finestre tengono distinti il pilot controllato, l’eventuale pilot pagante e il rilascio pubblico. Oltre al lavoro nel Gantt, possono dipendere da approvazioni, reclutamento o dal tempo necessario a osservare gli esiti del pilot.'
+                ],
+                example: {
+                    title: 'Preparare una finestra di lavoro senza promettere una data',
+                    steps: [
+                        'In Previsioni cerca Avvio pilot controllato. Leggi Realistico e Prudenziale, poi la nota sotto le finestre per sapere se sono approvate o condizionate.',
+                        'In Gate controlla che cosa rimane aperto. Usa la finestra realistica per preparare il lavoro; per comunicare un avvio serve una decisione sulla base delle verifiche, non la sola fine del Gantt.'
+                    ]
+                }
+            },
+            workPackagesTitle: {
+                title: 'Work package',
+                tooltip: 'Risultato, prove, lavoro residuo e attività collegate per ogni area.',
+                question: 'Quale lavoro manca in questa area, e dove trovo le attività che lo compongono?',
+                explanation: [
+                    'Ogni WP raccoglie un risultato, lo stato reale, il lavoro che resta, la stima di consegna e le prove disponibili. Leggi prima che cosa è già disponibile e che cosa rimane da fare; la percentuale da sola non distingue un prototipo da una prova completa.',
+                    'Attività collegate porta al titolo nell’indice del Gantt e, dove c’è una collocazione, alla settimana o allo storico. Una stessa attività può contribuire a più WP senza valere più volte nel calendario. Un WP futuro può non avere ancora attività nel Gantt.'
+                ],
+                example: {
+                    title: 'Verificare un risultato parziale senza aprire un nuovo lavoro',
+                    steps: [
+                        'Apri Work package e trova Onboarding riprendibile e profilo base correggibile. Confronta Stato reale e Resta da fare per separare i risultati provati dal lavoro ancora richiesto.',
+                        'Espandi Attività collegate. Scegli un titolo per risalire al suo modulo, oppure usa il rimando all’intervallo attestato o alla settimana, se presente.'
+                    ]
+                }
+            },
+            releaseActualWorkTitle: {
+                title: 'Consuntivo attestato',
+                tooltip: 'Che cosa è stato registrato e quanto tempo coprono davvero le attività.',
+                question: 'Quanto tempo è stato coperto e che cosa è stato fatto?',
+                explanation: [
+                    'La fascia attestata va dal primo inizio all’ultima fine e può includere pause. Tempo coperto, chiamato unione nel Consuntivo attestato, conta solo il tempo coperto dalle attività, una sola volta se si sovrappongono. La somma task aggiunge invece tutte le singole durate, anche quelle parallele.',
+                    'Per esempio, due attività dalle 9:00 alle 10:00 e dalle 9:30 alle 10:30 coprono un’ora e mezza, ma sommano due ore di task. Una durata non collocata non diventa una fascia oraria. Le registrazioni hanno fonti e prove, ma non ricostruiscono il lavoro non tracciato.'
+                ],
+                example: {
+                    title: 'Leggere una giornata con attività sovrapposte',
+                    steps: [
+                        'In Consuntivo attestato apri una giornata con più ruoli, come il 10 novembre nel piano ProfAssistant. Confronta Somma task e unione prima di leggere le singole attività.',
+                        'Apri Totali per issue, PR e work package per cercare un riferimento specifico. Non sommare queste viste: la stessa registrazione può comparire sotto la sua issue e sotto la sua PR.'
+                    ]
+                }
+            },
+            gatesTitle: {
+                title: 'Gate',
+                tooltip: 'Condizioni da verificare prima di procedere e prove già disponibili.',
+                question: 'Perché non possiamo ancora dare il via libera?',
+                explanation: [
+                    'Un gate elenca le condizioni da verificare prima di un passaggio. Lo stato riassume l’esito; i criteri nell’elenco dicono che cosa deve essere provato. Un WP collegato contribuisce, ma il suo avanzamento o completamento non supera automaticamente il gate.',
+                    'Per decidere se procedere occorre guardare i gate applicabili a quella tappa, non solo il primo che risulta chiuso. I requisiti del pilot controllato e del pilot pagante, per esempio, non sono identici.'
+                ],
+                example: {
+                    title: 'Capire quale evidenza serve per il pilot controllato',
+                    steps: [
+                        'In Gate espandi Readiness pilot controllato e leggi i criteri relativi ad accesso, qualità e operatività.',
+                        'Segui un Work package collegato per trovare il lavoro e le prove disponibili. Torna ai criteri del gate per distinguere una consegna utile da un’autorizzazione effettiva.'
+                    ]
+                }
+            },
+            milestonesTitle: {
+                title: 'Milestone',
+                tooltip: 'Tappe del rilascio e verifiche da superare per raggiungerle.',
+                question: 'Qual è la prossima tappa e da che cosa dipende?',
+                explanation: [
+                    'Una milestone è una tappa riconoscibile, come ottenere un candidato pronto o avviare un pilot. Riassume un risultato, non le sue ore di lavoro. La finestra mostrata, quando presente, è quella della previsione collegata.',
+                    'Alcune tappe rimandano direttamente a un WP; altre riuniscono più verifiche. In quel caso i gate collegati spiegano meglio il risultato necessario di un semplice elenco di attività.'
+                ],
+                example: {
+                    title: 'Distinguere il candidato pronto dall’avvio effettivo',
+                    steps: [
+                        'In Milestone confronta Release candidate pilot-ready e Pilot controllato avviato. Leggi le descrizioni: preparare un candidato e far partire il pilot non sono la stessa tappa.',
+                        'Apri un collegamento sotto Gate collegati e relativi work package per vedere i criteri della tappa. Confronta l’eventuale finestra con lo stato reale dei gate.'
+                    ]
+                }
+            },
+            releaseHistoryTitle: {
+                title: 'Storico e variazioni di perimetro',
+                tooltip: 'Le decisioni registrate nel tempo e i cambi a ciò che il piano include.',
+                question: 'Quando è cambiata questa decisione o il modo di contare le percentuali?',
+                explanation: [
+                    'Lo storico è il registro delle revisioni e delle scelte. Che cosa è cambiato confronta due versioni indicate; lo storico permette di risalire a passaggi precedenti e capire perché una previsione, un perimetro o un riferimento sia stato aggiornato.',
+                    'Se cambia il lavoro incluso in una percentuale o il suo peso, cambia la base del confronto. Un valore più basso dopo quella revisione non prova, da solo, che sia stato perso lavoro.'
+                ],
+                example: {
+                    title: 'Controllare se due percentuali storiche sono confrontabili',
+                    steps: [
+                        'Apri Storico e variazioni di perimetro e cerca una voce relativa al perimetro del Pilot. Leggi il passaggio Da/A o la nota sul denominatore.',
+                        'Confronta con la scheda Pilot v1 in Perimetri. Se la base è cambiata, usa la nota storica per spiegare la differenza, non un semplice confronto in punti percentuali.'
+                    ]
+                }
+            },
+            ganttTitle: {
+                title: 'Diagramma di Gantt',
+                tooltip: 'Vista d’insieme dei moduli e accesso alle singole attività.',
+                question: 'Questa attività era già stata fatta o devo ancora cercarla nel futuro?',
+                explanation: [
+                    'Ogni riga del Gantt è un modulo o un gruppo storico. La barra mostra il suo periodo e apre il dettaglio settimanale. Per trovare un’attività per nome, usa l’indice: una riga di modulo può includerne diverse.',
+                    'Nell’indice puoi trovare un rimando alla settimana, allo storico o entrambi, se esistono. Un’attività completata senza registrazione datata non è un’attività ancora da fare: usa i riferimenti e il WP per controllare la prova, senza assegnarle una settimana.'
+                ],
+                example: {
+                    title: 'Controllare se l’attivazione del prototipo è ancora da pianificare',
+                    steps: [
+                        'In Gantt apri Indice delle attività e dei work package, poi cerca l’attività di attivazione nel modulo Attivazione consapevole e gate LPD.',
+                        'Nel piano ProfAssistant è segnata completata, senza registrazione datata associata. Segui il WP o le issue esposte per approfondire. Non confonderla con le attività residue del modulo o con il gate del pilot.'
+                    ]
+                }
+            },
+            weekDetail: {
+                title: 'Dettaglio settimanale',
+                tooltip: 'Allocazioni future oppure attività e intervalli attestati della settimana.',
+                question: 'Quale consegna ha chiuso il lavoro, e dove ne vedo le prove?',
+                explanation: [
+                    'Aprendo una barra del Gantt, il dettaglio mostra le settimane del modulo o dello storico. Nel futuro trovi ore pianificate e WP; non sono appuntamenti a orari definiti. Nello storico trovi giorni, fascia attestata e Tempo coperto, con i singoli intervalli sotto Cosa è stato fatto.',
+                    'I collegamenti a issue e PR, quando presenti, permettono di risalire alla richiesta e alla proposta di modifica che l’ha affrontata. Controlla in GitHub che la PR sia stata integrata e che cosa copra: un riferimento da solo non prova che tutto il WP sia concluso.'
+                ],
+                example: {
+                    title: 'Rispondere con una PR, non soltanto con un totale di ore',
+                    steps: [
+                        'Nel Gantt apri una barra storica. Nel piano ProfAssistant, scegli Ripresa - Esiti misti e recupero selettivo LPD, poi la settimana del 9 novembre e Cosa è stato fatto sotto martedì 10 novembre.',
+                        'Leggi il risultato e segui la PR per verificarne lo stato e il perimetro. Usa Torna al Gantt per rientrare alla barra esatta da cui sei partito.'
+                    ]
+                }
+            }
+        };
+
+        const releaseGuideCases = {
+            title: 'Casi d’uso',
+            cases: [
+                {
+                    title: 'Qual è la prossima attività in piano?',
+                    need: 'Vuoi capire da quale lavoro partire, in quale settimana è previsto e se è già possibile avviarlo.',
+                    steps: [
+                        'In Stato del rilascio leggi la data dopo stato verificato. In Gantt usa la colonna Periodo per trovare, a partire da quella data, il primo modulo con lavoro residuo. Salta le righe storiche e le settimane di solo recupero: la prima riga del Gantt non è necessariamente lavoro futuro.',
+                        'Apri la barra del modulo. Nel Dettaglio settimanale controlla le date della settimana e leggi le attività con Ore pianificate. Nel piano ProfAssistant verificato il 9 dicembre, la settimana 14–20 dicembre di Onda 5 - Validazione prodotto e design dei gate live inizia con QA incrociata del pacchetto Word e preparazione del gate PO pilot-ready, stimata in 8 ore-equivalenti. È un’allocazione, non un appuntamento.',
+                        'Dalla scheda dell’attività apri il collegamento al Work package. Nell’esempio è Definizione e validazione Documento di Progetto: confronta Risultato concreto, Resta da fare e Dipendenze decisive. Se trovi una issue pertinente, aprila e leggi i criteri di accettazione disponibili.',
+                        'Se il lavoro dipende da una decisione, da una prova o da una consegna altrui, controlla il criterio in Gate e, se serve, il suo posto nel Percorso critico. Nell’esempio si può preparare la revisione in parallelo; il via libera è un passaggio distinto, da verificare in Baseline prodotto pilot-ready.'
+                    ],
+                    result: 'Annota attività, settimana, WP e issue se disponibile, risultato atteso e condizione ancora da soddisfare. Se nell’Indice delle attività e dei work package manca una collocazione, indica «senza settimana pianificata» e chiedi conferma prima di proporre una data.'
+                },
+                {
+                    title: 'Che cosa possiamo fare mentre una dipendenza è bloccata?',
+                    need: 'Una verifica è in attesa; vuoi distinguere il lavoro che può avanzare da quello che deve aspettare.',
+                    steps: [
+                        'In Che cosa significa oggi leggi Blocca il prossimo gate. Apri Gate, trova la verifica citata e individua il criterio mancante: per esempio una prova tecnica, un’approvazione o il reclutamento.',
+                        'In Percorso critico distingui ciò che deve succedere in sequenza dai filoni che convergono più avanti. Se una prova integrata della ricerca dei percorsi attende la calibrazione della qualità, controlla se il filone operativo ha lavoro autonomo.',
+                        'Apri il Work package del lavoro candidato e leggi Dipendenze decisive e Resta da fare. Usa Attività collegate per cercare una settimana. Se un’attività è indipendente ma prevista più avanti, trattala come proposta di anticipo, non come modifica già approvata.'
+                    ],
+                    result: 'Porta al team due indicazioni separate: che cosa resta bloccato e quale attività indipendente è pronta, oppure può essere proposta per un anticipo.'
+                },
+                {
+                    title: 'Questa attività è già stata svolta e quale PR la documenta?',
+                    need: 'Vuoi evitare di riprogrammare un lavoro già fatto e ritrovare una prova leggibile della consegna.',
+                    steps: [
+                        'Dal Work package apri Attività collegate oppure cerca il titolo nell’Indice delle attività e dei work package sotto Gantt. Un rimando storico mostra che c’è lavoro attestato; una settimana futura indica il lavoro che il piano prevede ancora.',
+                        'Apri il rimando storico. Per esempio, da Ripresa - Esiti misti e recupero selettivo LPD vai alla settimana del 9 novembre e apri Cosa è stato fatto sotto martedì 10 novembre. Da lì puoi distinguere le attività e seguire le PR #273 e #277.',
+                        'In GitHub controlla se la PR è stata integrata e quale comportamento documenta. Torna al WP e confronta la prova con Stato reale e Resta da fare: una consegna può chiudere quella parte e lasciare altre prove o attività aperte.'
+                    ],
+                    result: 'Riporta il risultato riscontrato, la PR e gli eventuali limiti. Se l’attività è marcata completata ma senza registrazione datata, cita il riferimento disponibile e lascia la data come non attestata.'
+                },
+                {
+                    title: 'Come spiego al team che il lavoro o la previsione sono cambiati?',
+                    need: 'Devi dare un aggiornamento breve senza confondere un cambio al calendario con una nuova data di rilascio.',
+                    steps: [
+                        'In Che cosa è cambiato leggi quali due versioni sono confrontate. Cerca la variazione in Gantt o Previsioni e controlla Prima e Ora. Usa Storico e variazioni di perimetro se devi spiegare una decisione anteriore a quel confronto.',
+                        'In Gantt apri il modulo interessato e confronta le Ore pianificate del Dettaglio settimanale con ciò che è stato tolto o aggiunto. Se la causa è lavoro già svolto, cerca una conferma nel Consuntivo attestato.',
+                        'In Previsioni verifica se è cambiata la finestra della tappa rilevante. In Gate controlla se resta una condizione aperta. Nel piano ProfAssistant il residuo è sceso dopo il controllo delle attività future, mentre le finestre di rilascio sono rimaste invariate.'
+                    ],
+                    result: 'Comunica quale lavoro è cambiato, quale settimana ne risente e se la finestra è cambiata o no. Indica separatamente i blocchi e le decisioni ancora necessarie.'
+                }
+            ]
+        };
+
+        return { releaseGuide, releaseGuideCases };
+    })();
+
     (() => {
         const { CATEGORY_ROLES, DAY_KEYS, MODULE_MODES, TOPIC_KINDS, calculateReleaseScopeMetrics, createId, databaseHasContent, releaseScopeInversionContributors, summarizeScopeGateReadiness } = modelApi;
-        const { buildPlanSchedule, daysBetween, formatDate, formatDayName, formatDuration, getModuleWeekAllocations, getTimelineMonths, getVisibleGanttModules, getWeekAgenda } = plannerApi;
-        const { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection } = releasePresentationApi;
+        const { buildPlanSchedule, buildReleaseTopicNavigation, daysBetween, formatDate, formatDayName, formatDuration, getModuleWeekAllocations, getTimelineMonths, getVisibleGanttModules, getWeekAgenda } = plannerApi;
+        const { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks } = releasePresentationApi;
         const { normalizeDatabasePath } = configurationApi;
+        const { releaseGuide, releaseGuideCases } = releaseGuideApi;
         const { plannerStore } = storeApi;
 
         const elements = Object.fromEntries([
+            'sectionNav',
+            'sectionNavToggle',
+            'releaseGuideButton',
+            'releaseGuideDialog',
+            'releaseGuideContent',
+            'releaseGuideSection',
+            'releaseGuideJump',
+            'releaseTopicIndex',
+            'releaseTopicIndexContent',
+            'ganttTimeline',
+            'ganttTitle',
             'appTitle',
             'appDescription',
             'demoEyebrow',
@@ -4439,7 +4892,10 @@
 
         let currentDatabase = null;
         let currentSchedule = null;
+        let currentTopicNavigation = null;
         let currentActualWorkLog = null;
+        let ganttOrigin = null;
+        const ganttButtons = new Map();
         let currentDatabaseConfiguration = null;
         let selectedModuleId = null;
         let selectedActualWeekStart = null;
@@ -4509,10 +4965,12 @@
         }
 
         function renderStoreState(snapshot) {
+            const switchedDatabase = currentDatabase && currentDatabase.metadata.id !== snapshot.database?.metadata.id;
             currentDatabase = snapshot.database;
             currentDatabaseConfiguration = snapshot.databaseConfiguration;
             if (!currentDatabase) return;
             currentSchedule = buildPlanSchedule(currentDatabase);
+            currentTopicNavigation = buildReleaseTopicNavigation(currentDatabase, currentSchedule);
             currentActualWorkLog = null;
 
             elements.databaseStatus.textContent = `${snapshot.dirty ? '● ' : '✓ '}${snapshot.status.message}`;
@@ -4526,7 +4984,14 @@
             renderOverview();
             renderReleaseDashboard();
             renderGantt();
-            renderSelectedWeek();
+            renderReleaseTopicIndex();
+            if (ganttOrigin && (switchedDatabase || !ganttButtons.has(ganttOrigin))) {
+                ganttOrigin = null;
+                returnToGantt();
+            } else {
+                renderSelectedWeek();
+            }
+            refreshSectionNavigation();
         }
 
         function releaseStatusBadge(status) {
@@ -4965,7 +5430,7 @@
                 elements.releaseCriticalPath.append(createElement('li', {
                     className: comparison ? 'critical-path__item critical-path__item--changed' : 'critical-path__item'
                 }, [
-                    createElement('span', { text: workPackage.title }),
+                    releaseTargetLink(`delivery-${workPackage.id}`, workPackage.title),
                     releaseStatusBadge(workPackage.status),
                     createElement('strong', {
                         text: `Stato WP ${workPackage.completionPercent.toFixed(1)}%`,
@@ -5031,9 +5496,9 @@
                 if (isPrimaryChain || (!releasePlan.releaseStatus && workPackage.criticalPath)) {
                     title.append(createElement('span', { className: 'release-tag', text: 'Percorso critico' }));
                 }
-                if (workPackage.issueRefs.length) {
-                    title.append(createElement('small', { text: workPackage.issueRefs.join(' · ') }));
-                }
+                const refs = linkList(workPackageIssueLinks(releasePlan, workPackage));
+                if (refs) title.append(refs);
+                else if (workPackage.issueRefs.length) title.append(createElement('small', { text: workPackage.issueRefs.join(' · ') }));
 
                 const progress = createElement('progress', {
                     attributes: {
@@ -5117,7 +5582,8 @@
                     : createElement('span', { className: 'muted', text: 'Stima delivery non disponibile nel formato precedente.' });
 
                 const row = createElement('tr', {
-                    className: comparisonChange ? 'release-wp-row--changed' : ''
+                    className: comparisonChange ? 'release-wp-row--changed' : '',
+                    attributes: { id: `delivery-${workPackage.id}` }
                 });
                 row.append(
                     createElement('td', { attributes: { 'data-label': 'Work package' } }, [
@@ -5129,7 +5595,8 @@
                                 createElement('span', { text: workPackage.productOutcome })
                             ])
                             : null,
-                        itemComparisonNode(releasePlan, 'work-packages', workPackage.id)
+                        itemComparisonNode(releasePlan, 'work-packages', workPackage.id),
+                        workPackageTopics(workPackage)
                     ]),
                     createElement('td', { attributes: { 'data-label': 'Stato funzionale' } }, [progressCell]),
                     createElement('td', { attributes: { 'data-label': 'Stato reale e residuo' } }, [stateDetail]),
@@ -5150,11 +5617,12 @@
                 const criteria = createElement('ul');
                 gate.criteria.forEach(item => criteria.append(createElement('li', { text: item })));
                 const details = createElement('details', { className: 'release-detail' }, [
-                    createElement('summary', {}, [
+                    createElement('summary', { attributes: { id: `delivery-${gate.id}` } }, [
                         createElement('span', { text: gate.title }),
                         releaseStatusBadge(gate.status)
                     ]),
                     criteria,
+                    workPackageTargets(gate.workPackageIds),
                     createElement('small', {
                         text: `${gate.owner} · revisione ${releaseDate(gate.lastReviewedAt, locale)}`
                     })
@@ -5163,6 +5631,7 @@
             });
 
             const forecastById = new Map(releasePlan.forecasts.map(forecast => [forecast.id, forecast]));
+            const gateById = new Map(releasePlan.gates.map(gate => [gate.id, gate]));
             renderReleaseSectionComparison(elements.releaseMilestonesComparison, releasePlan, 'milestones');
             clear(elements.releaseMilestones);
             releasePlan.milestones.forEach(milestone => {
@@ -5170,7 +5639,14 @@
                 elements.releaseMilestones.append(createElement('article', { className: 'milestone' }, [
                     createElement('div', {}, [
                         createElement('strong', { text: milestone.title }),
-                        createElement('p', { text: milestone.description })
+                        createElement('p', { text: milestone.description }),
+                        workPackageTargets(milestone.workPackageIds),
+                        milestone.gateIds.length ? createElement('div', { className: 'delivery-links' }, [
+                            createElement('strong', { text: 'Gate collegati e relativi work package' }),
+                            createElement('ul', {}, milestone.gateIds.map(id => createElement('li', {}, [
+                                releaseTargetLink(`delivery-${id}`, gateById.get(id).title)
+                            ])))
+                        ]) : null
                     ]),
                     releaseStatusBadge(milestone.status),
                     forecast
@@ -5236,17 +5712,284 @@
             }
         }
 
-        function createGanttTrack(months, totalDays) {
-            const track = createElement('div', {
-                className: 'gantt__track',
-                attributes: { role: 'cell' }
+        function linkList(links) {
+            if (!links.length) return null;
+            return createElement('span', { className: 'reference-links' }, links.map(link =>
+                createElement('a', {
+                    text: link.label,
+                    attributes: { href: link.href, target: '_blank', rel: 'noopener noreferrer' }
+                })
+            ));
+        }
+
+        function focusDestination(target, options) {
+            if (!target.matches('a, button, summary, [tabindex]')) target.tabIndex = -1;
+            target.focus({ preventScroll: true });
+            target.scrollIntoView(options);
+        }
+
+        function followReleaseTarget(target) {
+            for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+                if (parent.matches('details')) parent.open = true;
+            }
+            focusDestination(target, { block: 'start', inline: 'nearest' });
+        }
+
+        function releaseTargetLink(id, title, action = null) {
+            const link = createElement('a', { text: title, attributes: { href: `#${id}` } });
+            link.addEventListener('click', event => {
+                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+                const target = document.getElementById(id);
+                if (!action && !target) return;
+                event.preventDefault();
+                if (action) action();
+                else followReleaseTarget(target);
             });
-            months.forEach(month => {
+            return link;
+        }
+
+        function workPackageTargets(ids, label = 'Work package') {
+            const workPackages = releaseWorkPackageMap();
+            const links = [...new Set(ids || [])].flatMap(id => {
+                const wp = workPackages.get(id);
+                return wp ? [createElement('li', {}, [releaseTargetLink(`delivery-${id}`, wp.title)])] : [];
+            });
+            return links.length ? createElement('div', { className: 'delivery-links' }, [
+                createElement('strong', { text: label }),
+                createElement('ul', {}, links)
+            ]) : null;
+        }
+
+        function openTopicLocation(topic, type) {
+            const location = topic[type];
+            if (type === 'planned') {
+                selectedModuleId = topic.moduleId;
+                selectedWeekIndex = location.weekIndex;
+                selectedActualWeekStart = null;
+                selectedActualActivityId = null;
+                openGanttWeek(`module:${topic.moduleId}`, `planned-topic-${topic.id}`);
+            } else {
+                selectedModuleId = null;
+                selectedActualWeekStart = location.weekStart;
+                selectedActualActivityId = location.activityId || null;
+                const target = actualTopicTarget(location);
+                openGanttWeek(location.activityId ? `actual:${location.activityId}` : null, target);
+            }
+        }
+
+        function actualTopicTarget(history) {
+            return history.entryId ? `actual-entry-${history.entryId}-${history.date}` : `actual-activity-${history.activityId}`;
+        }
+
+        function topicLocationLinks(topic) {
+            const links = [];
+            if (topic.planned) links.push(releaseTargetLink(`planned-topic-${topic.id}`,
+                `Settimana ${topic.planned.weekIndex + 1} del modulo`, () => openTopicLocation(topic, 'planned')));
+            if (topic.history) {
+                links.push(releaseTargetLink(actualTopicTarget(topic.history), topic.history.entryId ? 'Intervallo attestato' : 'Attività storica riconciliata',
+                    () => openTopicLocation(topic, 'history')));
+            }
+            return links.length
+                ? createElement('ul', { className: 'topic-locations' }, links.map(link => createElement('li', {}, [link])))
+                : createElement('small', { text: topic.completed
+                    ? 'Completata · nessuna registrazione datata associata'
+                    : 'Senza collocazione attestata o futura' });
+        }
+
+        function workPackageTopics(wp) {
+            const topics = [...new Set(wp.topicIds)].map(id => currentTopicNavigation.topics.get(id)).filter(Boolean);
+            if (!topics.length) {
+                return createElement('small', { className: 'delivery-topics', text: 'Nessuna attività nel Gantt' });
+            }
+            return createElement('details', { className: 'delivery-topics' }, [
+                createElement('summary', { text: `Attività collegate (${topics.length})` }),
+                createElement('ul', {}, topics.map(topic => createElement('li', {}, [
+                    releaseTargetLink(`topic-index-${topic.id}`, topic.title),
+                    topicLocationLinks(topic)
+                ])))
+            ]);
+        }
+
+        function renderReleaseTopicIndex() {
+            const hasRelease = Boolean(currentDatabase.releasePlan);
+            setHidden(elements.releaseTopicIndex, !hasRelease);
+            clear(elements.releaseTopicIndexContent);
+            if (!hasRelease) return;
+            for (const module of currentDatabase.plan.modules) {
+                if (!module.topics.length) continue;
+                const list = createElement('ul', { className: 'release-topic-index__items' });
+                for (const t of module.topics) {
+                    const topic = currentTopicNavigation.topics.get(t.id);
+                    list.append(createElement('li', {
+                        attributes: { id: `topic-index-${topic.id}`, 'data-topic-id': topic.id }
+                    }, [
+                        createElement('strong', { text: topic.title }),
+                        workPackageTargets(topic.workPackageIds, topic.workPackageIds.length > 1 ? 'Attività condivisa tra work package' : 'Work package'),
+                        topic.workPackageIds.length ? null : createElement('small', { text: 'Nessun work package attestato' }),
+                        linkList(topicIssueLinks(currentDatabase.releasePlan, topic.id)),
+                        topicLocationLinks(topic)
+                    ]));
+                }
+                elements.releaseTopicIndexContent.append(createElement('details', { className: 'release-topic-index__module' }, [
+                    createElement('summary', { text: module.title }), list
+                ]));
+            }
+        }
+
+        function renderReleaseGuideSection(id, section) {
+            const content = section.cases ? section.cases.map(story =>
+                createElement('div', { className: 'release-guide__example release-guide__case' }, [
+                    createElement('h4', { text: story.title }),
+                    createElement('p', { text: story.need }),
+                    createElement('ol', {}, story.steps.map(step => createElement('li', { text: step }))),
+                    createElement('p', {}, [
+                        createElement('strong', { text: 'Esito: ' }),
+                        createElement('span', { text: story.result })
+                    ])
+                ])) : [
+                createElement('div', { className: 'release-guide__explanation' }, [
+                    createElement('p', { className: 'release-guide__question', text: section.question }),
+                    ...section.explanation.map(text => createElement('p', { text }))
+                ]),
+                createElement('div', { className: 'release-guide__example' }, [
+                    createElement('h4', { text: `Prova così: ${section.example.title}` }),
+                    createElement('ol', {}, section.example.steps.map(step => createElement('li', { text: step })))
+                ])
+            ];
+            const panel = createElement('details', {
+                className: 'release-guide__section',
+                attributes: { id: `guide-${id}`, name: 'release-guide-sections' }
+            }, [
+                createElement('summary', {}, [createElement('h3', { text: section.title })]),
+                ...content
+            ]);
+            panel.addEventListener('toggle', () => {
+                if (panel.open) elements.releaseGuideSection.value = id;
+            });
+            return panel;
+        }
+
+        function openReleaseGuide() {
+            const sectionRows = Object.entries(releaseGuide).filter(([id]) => {
+                const section = document.getElementById(id);
+                return section && (id === 'weekDetail' || !section.closest('.hidden'));
+            });
+            sectionRows.push(['useCases', releaseGuideCases]);
+            elements.releaseGuideSection.replaceChildren(...sectionRows.map(([id, section]) =>
+                createElement('option', { value: id, text: section.title })));
+            const panels = sectionRows.map(([id, section]) => renderReleaseGuideSection(id, section));
+            if (panels.length) panels[0].open = true;
+            elements.releaseGuideContent.replaceChildren(...panels);
+            elements.releaseGuideDialog.showModal();
+            elements.releaseGuideContent.scrollTop = 0;
+        }
+
+        function installReleaseGuide() {
+            for (const link of elements.sectionNav.querySelectorAll('a[href^="#"]')) {
+                const id = link.hash.slice(1);
+                const definition = releaseGuide[id];
+                if (!definition) continue;
+                const { title, tooltip } = definition;
+                const tip = `section-tip-${id}`;
+                const info = createElement('button', {
+                    className: 'section-nav__info', type: 'button', text: 'ⓘ',
+                    attributes: { 'aria-label': `Informazioni: ${title}`, 'aria-describedby': tip, 'aria-expanded': 'false' }
+                });
+                const row = createElement('div', { className: 'section-nav__item' });
+                link.replaceWith(row);
+                row.append(link, info, createElement('span', {
+                    className: 'section-nav__tip', text: tooltip, attributes: { id: tip, role: 'tooltip' }
+                }));
+                info.addEventListener('click', () => {
+                    info.removeAttribute('data-dismissed');
+                    info.setAttribute('aria-expanded', String(info.getAttribute('aria-expanded') !== 'true'));
+                });
+                const dismiss = () => {
+                    info.setAttribute('aria-expanded', 'false');
+                    info.setAttribute('data-dismissed', '');
+                };
+                info.addEventListener('keydown', event => {
+                    if (event.key !== 'Escape') return;
+                    event.stopPropagation();
+                    dismiss();
+                });
+                for (const event of ['blur', 'pointerleave']) info.addEventListener(event, () => {
+                    if (event === 'blur') info.setAttribute('aria-expanded', 'false');
+                    info.removeAttribute('data-dismissed');
+                });
+            }
+
+            elements.releaseGuideButton.addEventListener('click', openReleaseGuide);
+            elements.releaseGuideJump.addEventListener('click', () => {
+                const panel = document.getElementById(`guide-${elements.releaseGuideSection.value}`);
+                if (!panel) return;
+                panel.open = true;
+                focusDestination(panel.querySelector('summary'), { block: 'start', inline: 'nearest' });
+            });
+            elements.releaseGuideDialog.addEventListener('close', () => {
+                const button = elements.releaseGuideButton;
+                (button.offsetParent ? button : elements.sectionNavToggle).focus({ preventScroll: true });
+            });
+        }
+
+        function refreshSectionNavigation() {
+            const hasRelease = Boolean(currentDatabase.releasePlan);
+            elements.releaseGuideButton.hidden = !hasRelease;
+            for (const link of elements.sectionNav.querySelectorAll('a[href^="#"]')) {
+                const target = document.getElementById(link.hash.slice(1));
+                (link.closest('.section-nav__item') || link).hidden = !target || Boolean(target.closest('.hidden'));
+                const info = link.nextElementSibling;
+                if (info) info.hidden = !hasRelease;
+            }
+        }
+
+        function returnToGantt() {
+            const target = ganttButtons.get(ganttOrigin) || elements.ganttTitle;
+            ganttOrigin = null;
+            selectedModuleId = null;
+            selectedActualWeekStart = null;
+            selectedActualActivityId = null;
+            renderSelectedWeek();
+            refreshSectionNavigation();
+            focusDestination(target, { block: 'center', inline: 'nearest' });
+        }
+
+        function openGanttWeek(key, targetId = null) {
+            ganttOrigin = key;
+            renderSelectedWeek();
+            refreshSectionNavigation();
+            const target = (targetId && document.getElementById(targetId)) || elements.weekDetail.querySelector('h2');
+            if (target) followReleaseTarget(target);
+        }
+
+        function weekDetailActions() {
+            const close = createElement('button', {
+                className: 'icon-button',
+                type: 'button',
+                text: '×',
+                attributes: { 'aria-label': 'Chiudi dettaglio' }
+            });
+            close.addEventListener('click', returnToGantt);
+            if (!ganttOrigin) return close;
+            const back = createElement('button', { className: 'button button--ghost', type: 'button', text: 'Torna al Gantt' });
+            back.addEventListener('click', returnToGantt);
+            return createElement('div', { className: 'week-detail__actions' }, [back, close]);
+        }
+
+        function createGanttTrack(months, totalDays, isAxis = false) {
+            const track = createElement('div', {
+                className: isAxis ? 'gantt__track gantt__track--axis' : 'gantt__track',
+                attributes: isAxis ? {} : { role: 'cell' }
+            });
+            if (isAxis) months.forEach(month => {
                 const label = createElement('span', {
                     className: 'gantt__month-label',
-                    text: month.displayLabel,
-                    attributes: { 'aria-hidden': 'true' }
-                });
+                    title: month.fullLabel,
+                    attributes: { role: 'img', 'aria-label': month.fullLabel }
+                }, [
+                    createElement('span', { className: 'gantt__month-full', text: month.displayLabel, attributes: { 'aria-hidden': 'true' } }),
+                    createElement('span', { className: 'gantt__month-compact', text: month.compactLabel, attributes: { 'aria-hidden': 'true' } })
+                ]);
                 label.style.left = `${month.offsetDays / totalDays * 100}%`;
                 label.style.width = `${month.durationDays / totalDays * 100}%`;
                 track.append(label);
@@ -5283,6 +6026,7 @@
 
         function renderGantt() {
             clear(elements.ganttRows);
+            ganttButtons.clear();
             renderReleaseSectionComparison(elements.ganttComparison, currentDatabase.releasePlan, 'gantt');
             const modules = getVisibleGanttModules(currentSchedule);
             const empty = modules.length === 0 && currentSchedule.actualActivities.length === 0;
@@ -5293,6 +6037,8 @@
             const totalDays = Math.max(1, daysBetween(currentSchedule.startDate, currentSchedule.endDate) + 1);
             const locale = currentDatabase.metadata.locale;
             const months = getTimelineMonths(currentSchedule.startDate, currentSchedule.endDate, locale);
+            elements.ganttTable.style.setProperty('--timeline-min', `${Math.max(300, Math.min(800, totalDays * 1.52))}px`);
+            elements.ganttTimeline.replaceChildren(createGanttTrack(months, totalDays, true));
 
             currentSchedule.actualActivities.forEach(activity => {
                 const track = createGanttTrack(months, totalDays);
@@ -5309,6 +6055,8 @@
                 bar.style.left = `${left}%`;
                 bar.style.width = `${Math.max(width, 1.2)}%`;
                 bar.style.background = activity.color;
+                const key = `actual:${activity.id}`;
+                ganttButtons.set(key, bar);
                 bar.addEventListener('click', () => {
                     const week = currentSchedule.actualWeeks.find(item => (
                         activity.startDate >= item.startDate && activity.startDate <= item.endDate
@@ -5316,8 +6064,7 @@
                     selectedActualWeekStart = week?.startDate || activity.startDate;
                     selectedActualActivityId = activity.id;
                     selectedModuleId = null;
-                    renderSelectedWeek();
-                    elements.weekDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    openGanttWeek(key);
                 });
                 track.append(bar);
 
@@ -5333,7 +6080,9 @@
                         createElement('span', {
                             className: 'gantt__module-meta',
                             text: `${reconciliationKindLabel(activity.kind)} · ${activity.closedEntryCount} intervalli conclusi${activity.openEntryCount ? ` · ${activity.openEntryCount} in corso` : ''}`
-                        })
+                        }),
+                        workPackageTargets(currentTopicNavigation.activities.get(activity.id)?.workPackageIds)
+                            || createElement('small', { text: 'Solo consuntivo, nessun work package attestato' })
                     ]),
                     createElement('div', { attributes: { role: 'cell' } }, [
                         createElement('strong', { text: formatElapsedSeconds(activity.taskElapsedSeconds) }),
@@ -5417,13 +6166,14 @@
                     bar.style.left = `${left}%`;
                     bar.style.width = `${Math.max(width, 1.2)}%`;
                     bar.style.background = module.color;
+                    const key = `module:${module.id}`;
+                    ganttButtons.set(key, bar);
                     bar.addEventListener('click', () => {
                         selectedModuleId = module.id;
                         selectedActualWeekStart = null;
                         selectedActualActivityId = null;
                         selectedWeekIndex = 0;
-                        renderSelectedWeek();
-                        elements.weekDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        openGanttWeek(key);
                     });
                     track.append(bar);
                 }
@@ -5465,18 +6215,8 @@
                         text: `${formatDate(week.startDate, locale, { year: true })} — ${formatDate(week.endDate, locale, { year: true })}`
                     })
                 ]),
-                createElement('button', {
-                    className: 'icon-button',
-                    type: 'button',
-                    text: '×',
-                    attributes: { 'aria-label': 'Chiudi dettaglio' }
-                })
+                weekDetailActions()
             ]);
-            heading.querySelector('button').addEventListener('click', () => {
-                selectedActualWeekStart = null;
-                selectedActualActivityId = null;
-                renderSelectedWeek();
-            });
 
             const tabs = createElement('div', {
                 className: 'week-tabs',
@@ -5493,6 +6233,7 @@
                     selectedActualWeekStart = actualWeek.startDate;
                     selectedActualActivityId = null;
                     renderSelectedWeek();
+                    elements.weekDetail.querySelector('.week-tab[aria-pressed="true"]')?.focus({ preventScroll: true });
                 });
                 tabs.append(button);
             });
@@ -5503,6 +6244,10 @@
 
         function renderSelectedWeek() {
             clear(elements.weekDetail);
+            if (ganttOrigin && !ganttButtons.has(ganttOrigin)) {
+                returnToGantt();
+                return;
+            }
             if (selectedActualWeekStart) {
                 renderSelectedActualWeek();
                 return;
@@ -5531,19 +6276,8 @@
                         text: `${formatDate(agenda.weekStart, locale, { year: true })} — ${formatDate(agenda.weekEnd, locale, { year: true })}`
                     })
                 ]),
-                createElement('button', {
-                    className: 'icon-button',
-                    type: 'button',
-                    text: '×',
-                    attributes: { 'aria-label': 'Chiudi dettaglio' }
-                })
+                weekDetailActions()
             ]);
-            heading.querySelector('button').addEventListener('click', () => {
-                selectedModuleId = null;
-                selectedActualWeekStart = null;
-                selectedActualActivityId = null;
-                renderSelectedWeek();
-            });
 
             const tabs = createElement('div', { className: 'week-tabs', attributes: { 'aria-label': 'Settimane del modulo' } });
             for (let index = 0; index < module.weeks; index += 1) {
@@ -5561,6 +6295,7 @@
                 button.addEventListener('click', () => {
                     selectedWeekIndex = index;
                     renderSelectedWeek();
+                    elements.weekDetail.querySelector('.week-tab[aria-pressed="true"]')?.focus({ preventScroll: true });
                 });
                 tabs.append(button);
             }
@@ -5593,12 +6328,17 @@
                             })))
                             : createElement('p', { text: presentation.emptyContributorsText })
                     ]);
-                    allocations.append(createElement('article', { className: allocationClassNames.itemClassName }, [
+                    allocations.append(createElement('article', {
+                        className: allocationClassNames.itemClassName,
+                        attributes: { id: `planned-topic-${allocation.topicId}`, 'data-topic-id': allocation.topicId }
+                    }, [
                         createElement('strong', { text: presentation.title }),
                         createElement('span', {
                             className: 'allocation-pill__hours',
                             text: presentation.plannedHoursText
                         }),
+                        linkList(topicIssueLinks(currentDatabase.releasePlan, allocation.topicId)),
+                        workPackageTargets(currentTopicNavigation.topics.get(allocation.topicId)?.workPackageIds),
                         snapshotDetails
                     ]));
                 });
@@ -5718,7 +6458,8 @@
                     createElement('p', { text: activity.planImpact })
                 ]);
                 const activityNode = createElement('article', {
-                    className: `allocation-pill allocation-pill--release weekly-actual-activity${activity.id === selectedActivityId ? ' weekly-actual-activity--selected' : ''}`
+                    className: `allocation-pill allocation-pill--release weekly-actual-activity${activity.id === selectedActivityId ? ' weekly-actual-activity--selected' : ''}`,
+                    attributes: { id: `actual-activity-${activity.id}` }
                 }, [
                     createElement('strong', { text: activity.title }),
                     createElement('span', { className: 'weekly-actual-activity__kind', text: activity.kindLabel }),
@@ -5728,6 +6469,7 @@
                         text: `Task attestati: ${activity.taskElapsedText} · tempo coperto: ${activity.dailyUnionText}`
                     }),
                     createElement('p', { text: activity.summary }),
+                    workPackageTargets(currentTopicNavigation.activities.get(activity.id)?.workPackageIds),
                     comparison
                 ]);
                 activityNode.style.setProperty('--actual-activity-color', activity.color);
@@ -5743,29 +6485,34 @@
                     day.groups.forEach(group => {
                         const intervalDetails = createElement('ul', { className: 'actual-session__details-list' });
                         group.intervals.forEach(interval => {
-                            intervalDetails.append(createElement('li', {}, [
+                            intervalDetails.append(createElement('li', { attributes: { id: `actual-entry-${interval.id}-${day.date}` } }, [
                                 createElement('strong', { text: interval.timingText }),
                                 createElement('span', { text: `${interval.roleTask}: ${interval.description}` })
                             ]));
                         });
-                        const timeColumn = createElement('div', { className: 'session__time actual-session__time' });
-                        group.timingLines.forEach(timingLine => {
-                            timeColumn.append(createElement('span', { text: timingLine }));
-                        });
+                        const related = group.relatedPullRequests.length
+                            ? createElement('ul', { className: 'actual-session__details-list' }, group.relatedPullRequests.map(row =>
+                                createElement('li', {}, [
+                                    linkList([row.link, ...row.issues]),
+                                    row.workPackages.length ? createElement('small', { text: `Work package: ${row.workPackages.join(' · ')}` }) : null
+                                ])))
+                            : null;
                         const content = createElement('div', {}, [
                             createElement('div', { className: 'session__title', text: group.activityTitle }),
                             createElement('div', {
                                 className: 'session__description',
-                                text: `${group.referenceText} · ${group.elapsedText}`
-                            }),
+                                text: [...(group.links.length ? group.unlinkedReferences : [group.referenceText]), group.elapsedText].join(' · ')
+                            }, [linkList(group.links)]),
                             group.topicText
                                 ? createElement('p', { className: 'actual-session__summary', text: group.topicText })
                                 : null,
+                            workPackageTargets(group.workPackageIds),
                             createElement('details', { className: 'actual-session__details' }, [
                                 createElement('summary', {
                                     text: `Cosa è stato fatto · ${group.intervals.length} ${group.intervals.length === 1 ? 'intervallo' : 'intervalli'}`
                                 }),
                                 createElement('p', { text: group.descriptionText }),
+                                related,
                                 intervalDetails,
                                 group.workPackagesText
                                     ? createElement('small', { text: `Work package: ${group.workPackagesText}` })
@@ -5774,16 +6521,15 @@
                         ]);
                         const session = createElement('article', {
                             className: `session actual-session${group.activityId === selectedActivityId ? ' actual-session--selected' : ''}`
-                        }, [timeColumn, content]);
+                        }, [content]);
                         session.style.setProperty('--session-color', group.activityColor);
                         groups.append(session);
                     });
-                    const openText = day.openEntryCount
-                        ? ` · ${day.openEntryCount} ${day.openEntryCount === 1 ? 'attività in corso' : 'attività in corso'}`
-                        : '';
+                    const openText = day.openEntryCount ? ` · ${day.openEntryCount} attività in corso` : '';
                     days.append(createElement('section', { className: 'weekly-actual-day' }, [
                         createElement('div', { className: 'weekly-actual-day__heading' }, [
                             createElement('h4', { text: day.dayName }),
+                            createElement('span', { className: 'weekly-actual-day__clock', text: day.clockSpan }),
                             createElement('span', {
                                 text: `Tempo coperto ${day.dailyUnionText} · somma task ${day.taskElapsedText}${openText}`
                             })
@@ -6233,6 +6979,26 @@
 
             elements.settingsButton.addEventListener('click', openSettingsDialog);
             elements.editPlanButton.addEventListener('click', openPlanDialog);
+            installReleaseGuide();
+            elements.sectionNavToggle.addEventListener('click', () => {
+                const isOpen = elements.sectionNavToggle.getAttribute('aria-expanded') === 'true';
+                elements.sectionNavToggle.setAttribute('aria-expanded', String(!isOpen));
+            });
+            elements.sectionNav.addEventListener('click', event => {
+                const link = event.target.closest('a[href^="#"]');
+                if (!link) return;
+                const target = document.getElementById(link.hash.slice(1));
+                if (!target || target.closest('.hidden')) return;
+                event.preventDefault();
+                elements.sectionNavToggle.setAttribute('aria-expanded', 'false');
+                followReleaseTarget(target.closest('summary') || target);
+            });
+            elements.sectionNav.addEventListener('keydown', event => {
+                if (event.key === 'Escape' && elements.sectionNavToggle.getAttribute('aria-expanded') === 'true') {
+                    elements.sectionNavToggle.setAttribute('aria-expanded', 'false');
+                    elements.sectionNavToggle.focus();
+                }
+            });
             elements.settingsForm.addEventListener('submit', applySettings);
             elements.planForm.addEventListener('submit', applyPlan);
 

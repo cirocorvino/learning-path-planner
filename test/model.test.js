@@ -750,6 +750,44 @@ test('normalizza e conserva il confronto strutturato del release plan v6', () =>
     assert.deepEqual(second, first);
 });
 
+test('salva e ricarica legami molti-a-molti del release plan v7', () => {
+    const value = comparedReleaseDatabase();
+    value.releasePlan.schemaVersion = 7;
+    value.releasePlan.issueTrace = {
+        topicIssues: [{ topicId: 'goals', issueNumbers: [14, 21, 14] }, { topicId: 'environment', issueNumbers: [14] }],
+        pullRequests: [{ number: 44, issueNumbers: [14, 21], workPackageIds: ['wp-one'] }]
+    };
+    const first = normalizeDatabase(value).database;
+    assert.deepEqual(first.releasePlan.issueTrace.topicIssues[0].issueNumbers, [14, 21]);
+    assert.deepEqual(normalizeDatabase(JSON.parse(JSON.stringify(first))).database, first);
+
+    value.releasePlan.issueTrace.topicIssues[0].issueNumbers = ['https://example.com/14'];
+    assert.throws(() => normalizeDatabase(value), /numero GitHub positivo/);
+    value.releasePlan.issueTrace.topicIssues[0].issueNumbers = [14, 21];
+    value.releasePlan.issueTrace.pullRequests[0].workPackageIds = ['missing'];
+    assert.throws(() => normalizeDatabase(value), /work package sconosciuto/);
+    value.releasePlan.issueTrace.pullRequests[0].workPackageIds = ['wp-one'];
+    value.releasePlan.issueTrace.topicIssues[0].topicId = 'missing';
+    assert.throws(() => normalizeDatabase(value), /argomento sconosciuto/);
+});
+
+test('mantiene i rimandi gate e milestone v8 e respinge WP ignoti o duplicati', () => {
+    const value = comparedReleaseDatabase();
+    value.releasePlan.schemaVersion = 8;
+    value.releasePlan.issueTrace = { topicIssues: [], pullRequests: [] };
+    value.releasePlan.gates[0].workPackageIds = ['wp-one'];
+    value.releasePlan.milestones[0].workPackageIds = ['wp-one'];
+    const first = normalizeDatabase(value).database;
+    assert.deepEqual(first.releasePlan.gates[0].workPackageIds, ['wp-one']);
+    assert.deepEqual(first.releasePlan.milestones[0].workPackageIds, ['wp-one']);
+    assert.deepEqual(normalizeDatabase(JSON.parse(JSON.stringify(first))).database, first);
+    value.releasePlan.gates[0].workPackageIds.push('wp-one');
+    assert.throws(() => normalizeDatabase(value), /gates.*duplicato/);
+    value.releasePlan.gates[0].workPackageIds = ['wp-one'];
+    value.releasePlan.milestones[0].workPackageIds = ['unknown'];
+    assert.throws(() => normalizeDatabase(value), /milestones.*sconosciuto/);
+});
+
 test('rifiuta confronti v6 incoerenti o ambigui', () => {
     const invalidStatus = comparedReleaseDatabase();
     invalidStatus.releasePlan.latestComparison.sections[0].status = 'maybe';

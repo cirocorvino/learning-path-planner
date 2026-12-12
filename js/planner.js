@@ -68,7 +68,8 @@ export function getTimelineMonths(startDate, endDate, locale = 'it-IT') {
         segments.push({
             id: `${year}-${String(month).padStart(2, '0')}`,
             label,
-            displayLabel: month === 1 ? `${label} ${year}` : label,
+            displayLabel: month === 1 ? `${label} ${String(year).slice(-2)}` : label,
+            compactLabel: month === 1 ? `${label[0]} ${String(year).slice(-2)}` : label,
             fullLabel: longFormatter.format(cursor),
             year,
             month,
@@ -414,6 +415,59 @@ export function getModuleWeekAllocations(database, moduleId, weekIndex, schedule
     });
 
     return allocations;
+}
+
+export function buildReleaseTopicNavigation(database, schedule) {
+    const release = database.releasePlan;
+    const topics = new Map();
+    const activities = new Map();
+    if (!release) return { topics, activities };
+    for (const module of database.plan.modules) for (const topic of module.topics) {
+        topics.set(topic.id, {
+            id: topic.id, title: topic.title, moduleId: module.id, moduleTitle: module.title,
+            completed: Boolean(database.state.progress[topic.id]?.completed),
+            workPackageIds: [], planned: null, history: null
+        });
+    }
+    for (const wp of release.workPackages) for (const id of new Set(wp.topicIds)) {
+        topics.get(id)?.workPackageIds.push(wp.id);
+    }
+    for (const module of getVisibleGanttModules(schedule)) for (let weekIndex = 0; weekIndex < module.weeks; weekIndex++) {
+        for (const allocation of getModuleWeekAllocations(database, module.id, weekIndex, schedule)) {
+            const topic = topics.get(allocation.topicId);
+            topic.planned ??= { weekIndex };
+        }
+    }
+    const entries = release.actualWorkLog?.entries || [];
+    const entryById = new Map(entries.map(entry => [entry.id, entry]));
+    const activityByEntryId = new Map();
+    const weekOf = date => schedule.actualWeeks.find(week => week.startDate <= date && date <= week.endDate);
+    for (const activity of schedule.actualActivities) {
+        const wpIds = new Set();
+        for (const id of activity.sourceTopicIds) {
+            topics.get(id)?.workPackageIds.forEach(wpId => wpIds.add(wpId));
+        }
+        const activityEntries = activity.entryIds.map(id => entryById.get(id)).filter(Boolean);
+        for (const entry of activityEntries) {
+            activityByEntryId.set(entry.id, activity.id);
+            entry.workPackageIds.forEach(id => wpIds.add(id));
+        }
+        activities.set(activity.id, { workPackageIds: [...wpIds] });
+        const placed = activityEntries.find(entry => weekOf(entry.date) && entry.timing.kind !== 'open_interval');
+        if (!placed) continue;
+        for (const id of activity.sourceTopicIds) {
+            const topic = topics.get(id);
+            if (topic) topic.history ??= { weekStart: weekOf(placed.date).startDate, activityId: activity.id };
+        }
+    }
+    for (const entry of entries) {
+        const topic = topics.get(entry.topicId);
+        const week = entry.topicId && weekOf(entry.date);
+        if (topic && week && entry.timing.kind !== 'open_interval' && !topic.history?.entryId) {
+            topic.history = { weekStart: week.startDate, activityId: activityByEntryId.get(entry.id), entryId: entry.id, date: entry.date };
+        }
+    }
+    return { topics, activities };
 }
 
 function distributeAllocationsToSessions(days, allocations, isBuffer) {

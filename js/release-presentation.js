@@ -138,23 +138,6 @@ function dayTimingText(entry, dayDate, elapsedSeconds, locale) {
     return `${startText}–${endText} · ${formatElapsedSeconds(elapsedSeconds)}${isSplit ? ' · quota del giorno' : ''}`;
 }
 
-function dayClockText(entry, dayDate, locale) {
-    const timing = entry.timing;
-    if (timing.kind === 'unplaced_duration') return 'Durata non collocata';
-    if (timing.kind === 'open_interval') {
-        return `Dalle ${formatClockMinute(timing.startAt, locale, timing.timeZone)} · in corso`;
-    }
-    const startDate = timing.startAt.slice(0, 10);
-    const endDate = timing.endAt.slice(0, 10);
-    const startText = dayDate === startDate
-        ? formatClockMinute(timing.startAt, locale, timing.timeZone)
-        : '00:00';
-    const endText = dayDate === endDate
-        ? formatClockMinute(timing.endAt, locale, timing.timeZone)
-        : '24:00';
-    return `${startText}–${endText}`;
-}
-
 function dayClockBounds(entry, dayDate, locale) {
     const timing = entry.timing;
     if (timing.kind === 'unplaced_duration') return { startText: '', endText: '' };
@@ -210,11 +193,10 @@ function actualEntryViewModel(
         dayElapsedSeconds,
         dayElapsedText: formatElapsedSeconds(dayElapsedSeconds),
         dayTimingText: dayTimingText(entry, dayDate, dayElapsedSeconds, locale),
-        dayClockText: dayClockText(entry, dayDate, locale),
         dayClockStartText: clockBounds.startText,
         dayClockEndText: clockBounds.endText,
         references: entry.references.map(reference => ({ ...reference })),
-        referencesText: entry.references.map(reference => `${reference.kind.toUpperCase()} ${reference.reference}`).join(' · '),
+        referencesText: entry.references.map(referenceLabel).join(' · '),
         workPackagesText: entry.workPackageIds
             .map(workPackageId => workPackageById.get(workPackageId)?.title || workPackageId)
             .join(' · '),
@@ -390,12 +372,47 @@ export function buildActualWorkLogPresentation(releasePlan, locale = 'it-IT', ou
 }
 
 function referenceLabel(reference) {
-    const kind = reference.kind === 'pr'
-        ? 'PR'
-        : reference.kind === 'issue'
-            ? 'Issue'
-            : reference.kind.toUpperCase();
-    return `${kind} ${reference.reference}`;
+    if (reference.kind === 'task') return `TASK ${reference.reference}`;
+    const label = reference.kind === 'pr' ? 'PR' : 'Issue';
+    const value = reference.reference.replace(/^(?:(?:issues?|pr)\s+)+/i, '');
+    return `${label} ${value}`;
+}
+
+function githubReference(repository, kind, number) {
+    if (!/^[a-z\d][a-z\d-]*\/[a-z\d][a-z\d_.-]*$/i.test(repository ?? '') ||
+        !Number.isSafeInteger(number) || number <= 0) return null;
+    return {
+        label: `${kind === 'pr' ? 'PR' : 'Issue'} #${number}`,
+        href: `https://github.com/${repository}/${kind === 'pr' ? 'pull' : 'issues'}/${number}`,
+        repository, kind, number
+    };
+}
+
+function referenceLinks(releasePlan, reference) {
+    const repository = releasePlan?.sourceSnapshot?.repository;
+    const value = reference.reference.replace(/^(?:(?:issues?|pr)\s+)+/i, '').trim();
+    const external = /^learning-path-planner#([1-9]\d*)$/i.exec(value);
+    if (external && reference.kind === 'pr' && /^cirocorvino\/BlazorProfAssistant$/i.test(repository ?? '')) {
+        const link = githubReference('cirocorvino/learning-path-planner', 'pr', Number(external[1]));
+        return link ? [{ ...link, label: `Planner ${link.label}` }] : [];
+    }
+    if (!/^#\d+(?:\s*\/\s*#\d+)*$/.test(value)) return [];
+    return [...value.matchAll(/#(\d+)/g)]
+        .map(match => githubReference(repository, reference.kind, Number(match[1]))).filter(Boolean);
+}
+
+export function topicIssueLinks(releasePlan, topicId) {
+    const numbers = releasePlan?.issueTrace?.topicIssues.find(row => row.topicId === topicId)?.issueNumbers ?? [];
+    return numbers.map(number => githubReference(releasePlan.sourceSnapshot.repository, 'issue', number)).filter(Boolean);
+}
+
+export function workPackageIssueLinks(releasePlan, workPackage) {
+    const numbers = new Set(workPackage.issueRefs.flatMap(value => {
+        const group = /^(#\d+(?:\/#\d+)*)$/.exec(value)?.[1]
+            || /\b(?:issues?|programma)\s+(#\d+(?:\s*\/\s*#\d+)*)/i.exec(value)?.[1];
+        return group ? [...group.matchAll(/#(\d+)/g)].map(match => Number(match[1])) : [];
+    }));
+    return [...numbers].map(number => githubReference(releasePlan.sourceSnapshot.repository, 'issue', number)).filter(Boolean);
 }
 
 function uniqueText(values) {
@@ -449,8 +466,11 @@ function buildReconciliationActivities(releasePlan, locale, weekStart, weekEnd) 
     });
 }
 
-function groupWeeklyEntries(entries, activityByEntryId) {
+function groupWeeklyEntries(entries, activityByEntryId, releasePlan) {
     const groups = new Map();
+    const repository = releasePlan.sourceSnapshot?.repository;
+    const relations = new Map(releasePlan.issueTrace?.pullRequests.map(row => [row.number, row]) ?? []);
+    const wpTitles = new Map(releasePlan.workPackages.map(wp => [wp.id, wp.title]));
     entries.forEach(entry => {
         const activity = activityByEntryId.get(entry.id) || null;
         const deliveryReferences = entry.references.filter(reference => ['issue', 'pr'].includes(reference.kind));
@@ -459,6 +479,17 @@ function groupWeeklyEntries(entries, activityByEntryId) {
             : `task:${entry.roleTask}`;
         const key = `${activity?.id || 'unclassified'}|${referenceKey}`;
         if (!groups.has(key)) {
+            const references = deliveryReferences.map(reference => ({ reference, links: referenceLinks(releasePlan, reference) }));
+            const links = [...new Map(references.flatMap(item => item.links).map(link => [link.href, link])).values()];
+            const relatedPullRequests = links.flatMap(link => {
+                if (link.kind !== 'pr' || link.repository !== repository) return [];
+                const row = relations.get(link.number);
+                return row ? [{
+                    link,
+                    issues: row.issueNumbers.map(number => githubReference(repository, 'issue', number)).filter(Boolean),
+                    workPackages: row.workPackageIds.map(id => wpTitles.get(id)).filter(Boolean)
+                }] : [];
+            });
             groups.set(key, {
                 key,
                 activityId: activity?.id || '',
@@ -468,10 +499,14 @@ function groupWeeklyEntries(entries, activityByEntryId) {
                 referenceText: deliveryReferences.length
                     ? deliveryReferences.map(referenceLabel).join(' · ')
                     : entry.roleTask,
+                links,
+                unlinkedReferences: references.filter(item => !item.links.length).map(item => referenceLabel(item.reference)),
+                relatedPullRequests,
                 topics: [],
                 descriptions: [],
                 roles: [],
                 workPackages: [],
+                workPackageIds: new Set(),
                 elapsedSeconds: 0,
                 openEntryCount: 0,
                 intervals: [],
@@ -483,13 +518,13 @@ function groupWeeklyEntries(entries, activityByEntryId) {
         group.descriptions.push(entry.description);
         group.roles.push(entry.roleTask);
         group.workPackages.push(entry.workPackagesText);
+        entry.workPackageIds?.forEach(id => group.workPackageIds.add(id));
         group.elapsedSeconds += entry.dayElapsedSeconds;
         if (entry.timingKind === 'open_interval') group.openEntryCount += 1;
         group.intervals.push({
             id: entry.id,
             roleTask: entry.roleTask,
             timingText: entry.dayTimingText,
-            clockText: entry.dayClockText,
             description: entry.description,
             status: entry.status
         });
@@ -501,9 +536,21 @@ function groupWeeklyEntries(entries, activityByEntryId) {
         descriptionText: uniqueText(group.descriptions).join(' '),
         rolesText: uniqueText(group.roles).join(' · '),
         workPackagesText: uniqueText(group.workPackages).join(' · '),
-        elapsedText: formatElapsedSeconds(group.elapsedSeconds),
-        timingLines: uniqueText(group.intervals.map(interval => interval.clockText))
+        workPackageIds: [...group.workPackageIds],
+        elapsedText: formatElapsedSeconds(group.elapsedSeconds)
     })).sort((left, right) => left.firstTimingKey.localeCompare(right.firstTimingKey));
+}
+
+function attestedDaySpan(entries) {
+    const closed = entries.filter(entry => entry.timingKind === 'clock_interval');
+    const first = bounds => bounds.reduce((result, value) => !result || value < result ? value : result, '');
+    if (closed.length) {
+        const start = first(closed.map(entry => entry.dayClockStartText));
+        const end = closed.reduce((result, entry) => entry.dayClockEndText > result ? entry.dayClockEndText : result, '');
+        return `Fascia attestata ${start}–${end}`;
+    }
+    const open = first(entries.filter(entry => entry.timingKind === 'open_interval').map(entry => entry.dayClockStartText));
+    return open ? `Avvio attestato ${open} · in corso` : 'Fascia non attestata';
 }
 
 export function buildWeeklyActualWorkPresentation(
@@ -527,7 +574,8 @@ export function buildWeeklyActualWorkPresentation(
         .map(day => ({
             ...day,
             dayName: formatDayName(parseIsoDate(day.date), locale),
-            groups: groupWeeklyEntries(day.entries, activityByEntryId)
+            clockSpan: attestedDaySpan(day.entries),
+            groups: groupWeeklyEntries(day.entries, activityByEntryId, releasePlan)
         }));
     const taskElapsedSeconds = days.reduce(
         (total, day) => total + day.entries.reduce((dayTotal, entry) => dayTotal + entry.dayElapsedSeconds, 0),

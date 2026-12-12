@@ -130,11 +130,21 @@ Ogni giorno presenta una riga sintetica per ruolo. La seconda colonna riporta il
 
 ## Diagramma di Gantt
 
+Il menu **Sezioni** porta alle parti disponibili del piano e rimane raggiungibile durante lo scorrimento. Su schermi stretti si apre con un comando compatto. La timeline scorre orizzontalmente quando necessario; intestazione e barre condividono la stessa scala. Gennaio espone l'anno breve, ad esempio **GEN 27** oppure **G 27**.
+
+Le righe del Gantt scorrono in una regione interna mentre intestazioni e mesi restano visibili. L'indice delle attività conserva i rimandi ai WP, anche senza issue o date. Dai WP si può aprire la settimana esatta o la voce attestata che corrisponde al topic; se esiste soltanto una riconciliazione aggregata, il rimando non afferma che esista un singolo intervallo. Gate e milestone rimandano alle evidenze di rilascio pertinenti senza cambiare le condizioni del piano.
+
+**Guida al piano**, nel menu **Sezioni**, parte dalle domande di consultazione. Ogni voce spiega che cosa si trova nella sezione, come leggere i dati e propone **Prova così**, con passi che non cambiano il piano. L'indice **Vai alla sezione** raggiunge direttamente la voce scelta; il dettaglio settimanale è spiegato anche quando è chiuso. I pulsanti informativi del menu offrono invece una sintesi breve, con puntatore, tastiera o tocco. Chiudendo la guida con il pulsante o con Escape, il focus torna al comando che l'ha aperta.
+
+L'ultima voce, **Casi d’uso**, mostra percorsi completi che combinano più sezioni. Ogni caso chiarisce da quale domanda partire, quali riscontri cercare e quale decisione o informazione riportare, senza modificare il piano.
+
 Il Gantt rappresenta i moduli in sequenza. Ogni riga riporta nome, impegno, numero di settimane, periodo e barra temporale colorata. Nei piani di rilascio può inoltre mostrare lo **stato medio dei WP collegati**: è la media aritmetica dei WP distinti associati ai topic del modulo, con elenco dei contributori e date di revisione. Non è avanzamento temporale del modulo né forecast.
 
 Selezionando la barra di un modulo si apre il relativo dettaglio settimanale. Le date vengono ricalcolate quando cambiano stime, target, disponibilità o eccezioni.
 
 ## Dettaglio settimanale
+
+**Torna al Gantt** riporta alla barra che ha aperto il dettaglio, anche dopo aver cambiato settimana. Gli argomenti pianificati mostrano le issue collegate quando presenti e il loro stato WP separato dalle ore. Nel consuntivo la fascia del giorno descrive inizio e fine attestati, mentre **Tempo coperto** conta una volta gli intervalli sovrapposti. Gli intervalli e le relazioni verificate PR/issue/WP restano in **Cosa è stato fatto**.
 
 Il dettaglio mostra una scheda per ciascuna settimana del modulo. In alto sono riepilogati gli argomenti e i minuti assegnati; sotto appare l'agenda dei sette giorni. Nei piani di rilascio le ore pianificate restano separate dallo **stato WP oggi**. Se un topic contribuisce a più WP, il riepilogo espandibile li elenca tutti con percentuale e data dello snapshot.
 

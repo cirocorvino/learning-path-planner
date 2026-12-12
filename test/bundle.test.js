@@ -38,13 +38,13 @@ test('il bundle file locale include IndexedDB ma non incorpora la DEMO', async (
     assert.match(bundle, /releaseComparisonChange/);
     assert.match(
         bundle,
-        /return \{ buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection \};/
+        /return \{ buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks \};/
     );
     assert.match(bundle, /day\.roleGroups\.forEach/);
     assert.match(bundle, /buildWeeklyActualWorkPresentation/);
     assert.match(
         bundle,
-        /const \{ buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection \} = releasePresentationApi;/
+        /const \{ buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks \} = releasePresentationApi;/
     );
     assert.match(bundle, /releaseWorkPackagesSummary/);
     assert.match(bundle, /critical-path__comparison/);
@@ -67,8 +67,8 @@ test('rende collassabili i pannelli release senza collassare la schedulazione gi
     assert.match(index, /id="releaseContextComparison"/);
     assert.match(index, /id="ganttComparison"/);
     assert.match(index, /id="releaseWorkPackagesSummary"/);
-    assert.match(index, /<script defer src="js\/app\.bundle\.js\?v=6\.3"><\/script>/);
-    assert.match(index, /<link rel="stylesheet" href="Style\/styles\.css\?v=6\.3">/);
+    assert.match(index, /<script defer src="js\/app\.bundle\.js\?v=\d+"><\/script>/);
+    assert.match(index, /<link rel="stylesheet" href="Style\/styles\.css\?v=\d+">/);
     assert.match(index, /<summary[^>]*release-panel__summary/);
     assert.doesNotMatch(index, /<details[^>]*id="weekDetail"/);
 });

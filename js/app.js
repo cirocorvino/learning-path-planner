@@ -11,6 +11,7 @@ import {
 } from './model.js';
 import {
     buildPlanSchedule,
+    buildReleaseTopicNavigation,
     daysBetween,
     formatDate,
     formatDayName,
@@ -20,6 +21,7 @@ import {
     getWeekAgenda
 } from './planner.js';
 import { normalizeDatabasePath } from './db-configuration.js';
+import { releaseGuide, releaseGuideCases } from './release-guide.js';
 import {
     buildActualWorkLogPresentation,
     buildAllocationClassNames,
@@ -30,11 +32,24 @@ import {
     buildWeeklyActualWorkPresentation,
     formatElapsedSeconds,
     releaseComparisonChange,
-    releaseComparisonSection
+    releaseComparisonSection,
+    topicIssueLinks,
+    workPackageIssueLinks
 } from './release-presentation.js';
 import { plannerStore } from './store.js';
 
 const elements = Object.fromEntries([
+    'sectionNav',
+    'sectionNavToggle',
+    'releaseGuideButton',
+    'releaseGuideDialog',
+    'releaseGuideContent',
+    'releaseGuideSection',
+    'releaseGuideJump',
+    'releaseTopicIndex',
+    'releaseTopicIndexContent',
+    'ganttTimeline',
+    'ganttTitle',
     'appTitle',
     'appDescription',
     'demoEyebrow',
@@ -187,7 +202,10 @@ const CONFIDENCE_LABELS = {
 
 let currentDatabase = null;
 let currentSchedule = null;
+let currentTopicNavigation = null;
 let currentActualWorkLog = null;
+let ganttOrigin = null;
+const ganttButtons = new Map();
 let currentDatabaseConfiguration = null;
 let selectedModuleId = null;
 let selectedActualWeekStart = null;
@@ -257,10 +275,12 @@ function dayLabels(locale) {
 }
 
 function renderStoreState(snapshot) {
+    const switchedDatabase = currentDatabase && currentDatabase.metadata.id !== snapshot.database?.metadata.id;
     currentDatabase = snapshot.database;
     currentDatabaseConfiguration = snapshot.databaseConfiguration;
     if (!currentDatabase) return;
     currentSchedule = buildPlanSchedule(currentDatabase);
+    currentTopicNavigation = buildReleaseTopicNavigation(currentDatabase, currentSchedule);
     currentActualWorkLog = null;
 
     elements.databaseStatus.textContent = `${snapshot.dirty ? '● ' : '✓ '}${snapshot.status.message}`;
@@ -274,7 +294,14 @@ function renderStoreState(snapshot) {
     renderOverview();
     renderReleaseDashboard();
     renderGantt();
-    renderSelectedWeek();
+    renderReleaseTopicIndex();
+    if (ganttOrigin && (switchedDatabase || !ganttButtons.has(ganttOrigin))) {
+        ganttOrigin = null;
+        returnToGantt();
+    } else {
+        renderSelectedWeek();
+    }
+    refreshSectionNavigation();
 }
 
 function releaseStatusBadge(status) {
@@ -713,7 +740,7 @@ function renderReleaseDashboard() {
         elements.releaseCriticalPath.append(createElement('li', {
             className: comparison ? 'critical-path__item critical-path__item--changed' : 'critical-path__item'
         }, [
-            createElement('span', { text: workPackage.title }),
+            releaseTargetLink(`delivery-${workPackage.id}`, workPackage.title),
             releaseStatusBadge(workPackage.status),
             createElement('strong', {
                 text: `Stato WP ${workPackage.completionPercent.toFixed(1)}%`,
@@ -779,9 +806,9 @@ function renderReleaseDashboard() {
         if (isPrimaryChain || (!releasePlan.releaseStatus && workPackage.criticalPath)) {
             title.append(createElement('span', { className: 'release-tag', text: 'Percorso critico' }));
         }
-        if (workPackage.issueRefs.length) {
-            title.append(createElement('small', { text: workPackage.issueRefs.join(' · ') }));
-        }
+        const refs = linkList(workPackageIssueLinks(releasePlan, workPackage));
+        if (refs) title.append(refs);
+        else if (workPackage.issueRefs.length) title.append(createElement('small', { text: workPackage.issueRefs.join(' · ') }));
 
         const progress = createElement('progress', {
             attributes: {
@@ -865,7 +892,8 @@ function renderReleaseDashboard() {
             : createElement('span', { className: 'muted', text: 'Stima delivery non disponibile nel formato precedente.' });
 
         const row = createElement('tr', {
-            className: comparisonChange ? 'release-wp-row--changed' : ''
+            className: comparisonChange ? 'release-wp-row--changed' : '',
+            attributes: { id: `delivery-${workPackage.id}` }
         });
         row.append(
             createElement('td', { attributes: { 'data-label': 'Work package' } }, [
@@ -877,7 +905,8 @@ function renderReleaseDashboard() {
                         createElement('span', { text: workPackage.productOutcome })
                     ])
                     : null,
-                itemComparisonNode(releasePlan, 'work-packages', workPackage.id)
+                itemComparisonNode(releasePlan, 'work-packages', workPackage.id),
+                workPackageTopics(workPackage)
             ]),
             createElement('td', { attributes: { 'data-label': 'Stato funzionale' } }, [progressCell]),
             createElement('td', { attributes: { 'data-label': 'Stato reale e residuo' } }, [stateDetail]),
@@ -898,11 +927,12 @@ function renderReleaseDashboard() {
         const criteria = createElement('ul');
         gate.criteria.forEach(item => criteria.append(createElement('li', { text: item })));
         const details = createElement('details', { className: 'release-detail' }, [
-            createElement('summary', {}, [
+            createElement('summary', { attributes: { id: `delivery-${gate.id}` } }, [
                 createElement('span', { text: gate.title }),
                 releaseStatusBadge(gate.status)
             ]),
             criteria,
+            workPackageTargets(gate.workPackageIds),
             createElement('small', {
                 text: `${gate.owner} · revisione ${releaseDate(gate.lastReviewedAt, locale)}`
             })
@@ -911,6 +941,7 @@ function renderReleaseDashboard() {
     });
 
     const forecastById = new Map(releasePlan.forecasts.map(forecast => [forecast.id, forecast]));
+    const gateById = new Map(releasePlan.gates.map(gate => [gate.id, gate]));
     renderReleaseSectionComparison(elements.releaseMilestonesComparison, releasePlan, 'milestones');
     clear(elements.releaseMilestones);
     releasePlan.milestones.forEach(milestone => {
@@ -918,7 +949,14 @@ function renderReleaseDashboard() {
         elements.releaseMilestones.append(createElement('article', { className: 'milestone' }, [
             createElement('div', {}, [
                 createElement('strong', { text: milestone.title }),
-                createElement('p', { text: milestone.description })
+                createElement('p', { text: milestone.description }),
+                workPackageTargets(milestone.workPackageIds),
+                milestone.gateIds.length ? createElement('div', { className: 'delivery-links' }, [
+                    createElement('strong', { text: 'Gate collegati e relativi work package' }),
+                    createElement('ul', {}, milestone.gateIds.map(id => createElement('li', {}, [
+                        releaseTargetLink(`delivery-${id}`, gateById.get(id).title)
+                    ])))
+                ]) : null
             ]),
             releaseStatusBadge(milestone.status),
             forecast
@@ -984,17 +1022,284 @@ function renderOverview() {
     }
 }
 
-function createGanttTrack(months, totalDays) {
-    const track = createElement('div', {
-        className: 'gantt__track',
-        attributes: { role: 'cell' }
+function linkList(links) {
+    if (!links.length) return null;
+    return createElement('span', { className: 'reference-links' }, links.map(link =>
+        createElement('a', {
+            text: link.label,
+            attributes: { href: link.href, target: '_blank', rel: 'noopener noreferrer' }
+        })
+    ));
+}
+
+function focusDestination(target, options) {
+    if (!target.matches('a, button, summary, [tabindex]')) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView(options);
+}
+
+function followReleaseTarget(target) {
+    for (let parent = target.parentElement; parent; parent = parent.parentElement) {
+        if (parent.matches('details')) parent.open = true;
+    }
+    focusDestination(target, { block: 'start', inline: 'nearest' });
+}
+
+function releaseTargetLink(id, title, action = null) {
+    const link = createElement('a', { text: title, attributes: { href: `#${id}` } });
+    link.addEventListener('click', event => {
+        if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+        const target = document.getElementById(id);
+        if (!action && !target) return;
+        event.preventDefault();
+        if (action) action();
+        else followReleaseTarget(target);
     });
-    months.forEach(month => {
+    return link;
+}
+
+function workPackageTargets(ids, label = 'Work package') {
+    const workPackages = releaseWorkPackageMap();
+    const links = [...new Set(ids || [])].flatMap(id => {
+        const wp = workPackages.get(id);
+        return wp ? [createElement('li', {}, [releaseTargetLink(`delivery-${id}`, wp.title)])] : [];
+    });
+    return links.length ? createElement('div', { className: 'delivery-links' }, [
+        createElement('strong', { text: label }),
+        createElement('ul', {}, links)
+    ]) : null;
+}
+
+function openTopicLocation(topic, type) {
+    const location = topic[type];
+    if (type === 'planned') {
+        selectedModuleId = topic.moduleId;
+        selectedWeekIndex = location.weekIndex;
+        selectedActualWeekStart = null;
+        selectedActualActivityId = null;
+        openGanttWeek(`module:${topic.moduleId}`, `planned-topic-${topic.id}`);
+    } else {
+        selectedModuleId = null;
+        selectedActualWeekStart = location.weekStart;
+        selectedActualActivityId = location.activityId || null;
+        const target = actualTopicTarget(location);
+        openGanttWeek(location.activityId ? `actual:${location.activityId}` : null, target);
+    }
+}
+
+function actualTopicTarget(history) {
+    return history.entryId ? `actual-entry-${history.entryId}-${history.date}` : `actual-activity-${history.activityId}`;
+}
+
+function topicLocationLinks(topic) {
+    const links = [];
+    if (topic.planned) links.push(releaseTargetLink(`planned-topic-${topic.id}`,
+        `Settimana ${topic.planned.weekIndex + 1} del modulo`, () => openTopicLocation(topic, 'planned')));
+    if (topic.history) {
+        links.push(releaseTargetLink(actualTopicTarget(topic.history), topic.history.entryId ? 'Intervallo attestato' : 'Attività storica riconciliata',
+            () => openTopicLocation(topic, 'history')));
+    }
+    return links.length
+        ? createElement('ul', { className: 'topic-locations' }, links.map(link => createElement('li', {}, [link])))
+        : createElement('small', { text: topic.completed
+            ? 'Completata · nessuna registrazione datata associata'
+            : 'Senza collocazione attestata o futura' });
+}
+
+function workPackageTopics(wp) {
+    const topics = [...new Set(wp.topicIds)].map(id => currentTopicNavigation.topics.get(id)).filter(Boolean);
+    if (!topics.length) {
+        return createElement('small', { className: 'delivery-topics', text: 'Nessuna attività nel Gantt' });
+    }
+    return createElement('details', { className: 'delivery-topics' }, [
+        createElement('summary', { text: `Attività collegate (${topics.length})` }),
+        createElement('ul', {}, topics.map(topic => createElement('li', {}, [
+            releaseTargetLink(`topic-index-${topic.id}`, topic.title),
+            topicLocationLinks(topic)
+        ])))
+    ]);
+}
+
+function renderReleaseTopicIndex() {
+    const hasRelease = Boolean(currentDatabase.releasePlan);
+    setHidden(elements.releaseTopicIndex, !hasRelease);
+    clear(elements.releaseTopicIndexContent);
+    if (!hasRelease) return;
+    for (const module of currentDatabase.plan.modules) {
+        if (!module.topics.length) continue;
+        const list = createElement('ul', { className: 'release-topic-index__items' });
+        for (const t of module.topics) {
+            const topic = currentTopicNavigation.topics.get(t.id);
+            list.append(createElement('li', {
+                attributes: { id: `topic-index-${topic.id}`, 'data-topic-id': topic.id }
+            }, [
+                createElement('strong', { text: topic.title }),
+                workPackageTargets(topic.workPackageIds, topic.workPackageIds.length > 1 ? 'Attività condivisa tra work package' : 'Work package'),
+                topic.workPackageIds.length ? null : createElement('small', { text: 'Nessun work package attestato' }),
+                linkList(topicIssueLinks(currentDatabase.releasePlan, topic.id)),
+                topicLocationLinks(topic)
+            ]));
+        }
+        elements.releaseTopicIndexContent.append(createElement('details', { className: 'release-topic-index__module' }, [
+            createElement('summary', { text: module.title }), list
+        ]));
+    }
+}
+
+function renderReleaseGuideSection(id, section) {
+    const content = section.cases ? section.cases.map(story =>
+        createElement('div', { className: 'release-guide__example release-guide__case' }, [
+            createElement('h4', { text: story.title }),
+            createElement('p', { text: story.need }),
+            createElement('ol', {}, story.steps.map(step => createElement('li', { text: step }))),
+            createElement('p', {}, [
+                createElement('strong', { text: 'Esito: ' }),
+                createElement('span', { text: story.result })
+            ])
+        ])) : [
+        createElement('div', { className: 'release-guide__explanation' }, [
+            createElement('p', { className: 'release-guide__question', text: section.question }),
+            ...section.explanation.map(text => createElement('p', { text }))
+        ]),
+        createElement('div', { className: 'release-guide__example' }, [
+            createElement('h4', { text: `Prova così: ${section.example.title}` }),
+            createElement('ol', {}, section.example.steps.map(step => createElement('li', { text: step })))
+        ])
+    ];
+    const panel = createElement('details', {
+        className: 'release-guide__section',
+        attributes: { id: `guide-${id}`, name: 'release-guide-sections' }
+    }, [
+        createElement('summary', {}, [createElement('h3', { text: section.title })]),
+        ...content
+    ]);
+    panel.addEventListener('toggle', () => {
+        if (panel.open) elements.releaseGuideSection.value = id;
+    });
+    return panel;
+}
+
+function openReleaseGuide() {
+    const sectionRows = Object.entries(releaseGuide).filter(([id]) => {
+        const section = document.getElementById(id);
+        return section && (id === 'weekDetail' || !section.closest('.hidden'));
+    });
+    sectionRows.push(['useCases', releaseGuideCases]);
+    elements.releaseGuideSection.replaceChildren(...sectionRows.map(([id, section]) =>
+        createElement('option', { value: id, text: section.title })));
+    const panels = sectionRows.map(([id, section]) => renderReleaseGuideSection(id, section));
+    if (panels.length) panels[0].open = true;
+    elements.releaseGuideContent.replaceChildren(...panels);
+    elements.releaseGuideDialog.showModal();
+    elements.releaseGuideContent.scrollTop = 0;
+}
+
+function installReleaseGuide() {
+    for (const link of elements.sectionNav.querySelectorAll('a[href^="#"]')) {
+        const id = link.hash.slice(1);
+        const definition = releaseGuide[id];
+        if (!definition) continue;
+        const { title, tooltip } = definition;
+        const tip = `section-tip-${id}`;
+        const info = createElement('button', {
+            className: 'section-nav__info', type: 'button', text: 'ⓘ',
+            attributes: { 'aria-label': `Informazioni: ${title}`, 'aria-describedby': tip, 'aria-expanded': 'false' }
+        });
+        const row = createElement('div', { className: 'section-nav__item' });
+        link.replaceWith(row);
+        row.append(link, info, createElement('span', {
+            className: 'section-nav__tip', text: tooltip, attributes: { id: tip, role: 'tooltip' }
+        }));
+        info.addEventListener('click', () => {
+            info.removeAttribute('data-dismissed');
+            info.setAttribute('aria-expanded', String(info.getAttribute('aria-expanded') !== 'true'));
+        });
+        const dismiss = () => {
+            info.setAttribute('aria-expanded', 'false');
+            info.setAttribute('data-dismissed', '');
+        };
+        info.addEventListener('keydown', event => {
+            if (event.key !== 'Escape') return;
+            event.stopPropagation();
+            dismiss();
+        });
+        for (const event of ['blur', 'pointerleave']) info.addEventListener(event, () => {
+            if (event === 'blur') info.setAttribute('aria-expanded', 'false');
+            info.removeAttribute('data-dismissed');
+        });
+    }
+
+    elements.releaseGuideButton.addEventListener('click', openReleaseGuide);
+    elements.releaseGuideJump.addEventListener('click', () => {
+        const panel = document.getElementById(`guide-${elements.releaseGuideSection.value}`);
+        if (!panel) return;
+        panel.open = true;
+        focusDestination(panel.querySelector('summary'), { block: 'start', inline: 'nearest' });
+    });
+    elements.releaseGuideDialog.addEventListener('close', () => {
+        const button = elements.releaseGuideButton;
+        (button.offsetParent ? button : elements.sectionNavToggle).focus({ preventScroll: true });
+    });
+}
+
+function refreshSectionNavigation() {
+    const hasRelease = Boolean(currentDatabase.releasePlan);
+    elements.releaseGuideButton.hidden = !hasRelease;
+    for (const link of elements.sectionNav.querySelectorAll('a[href^="#"]')) {
+        const target = document.getElementById(link.hash.slice(1));
+        (link.closest('.section-nav__item') || link).hidden = !target || Boolean(target.closest('.hidden'));
+        const info = link.nextElementSibling;
+        if (info) info.hidden = !hasRelease;
+    }
+}
+
+function returnToGantt() {
+    const target = ganttButtons.get(ganttOrigin) || elements.ganttTitle;
+    ganttOrigin = null;
+    selectedModuleId = null;
+    selectedActualWeekStart = null;
+    selectedActualActivityId = null;
+    renderSelectedWeek();
+    refreshSectionNavigation();
+    focusDestination(target, { block: 'center', inline: 'nearest' });
+}
+
+function openGanttWeek(key, targetId = null) {
+    ganttOrigin = key;
+    renderSelectedWeek();
+    refreshSectionNavigation();
+    const target = (targetId && document.getElementById(targetId)) || elements.weekDetail.querySelector('h2');
+    if (target) followReleaseTarget(target);
+}
+
+function weekDetailActions() {
+    const close = createElement('button', {
+        className: 'icon-button',
+        type: 'button',
+        text: '×',
+        attributes: { 'aria-label': 'Chiudi dettaglio' }
+    });
+    close.addEventListener('click', returnToGantt);
+    if (!ganttOrigin) return close;
+    const back = createElement('button', { className: 'button button--ghost', type: 'button', text: 'Torna al Gantt' });
+    back.addEventListener('click', returnToGantt);
+    return createElement('div', { className: 'week-detail__actions' }, [back, close]);
+}
+
+function createGanttTrack(months, totalDays, isAxis = false) {
+    const track = createElement('div', {
+        className: isAxis ? 'gantt__track gantt__track--axis' : 'gantt__track',
+        attributes: isAxis ? {} : { role: 'cell' }
+    });
+    if (isAxis) months.forEach(month => {
         const label = createElement('span', {
             className: 'gantt__month-label',
-            text: month.displayLabel,
-            attributes: { 'aria-hidden': 'true' }
-        });
+            title: month.fullLabel,
+            attributes: { role: 'img', 'aria-label': month.fullLabel }
+        }, [
+            createElement('span', { className: 'gantt__month-full', text: month.displayLabel, attributes: { 'aria-hidden': 'true' } }),
+            createElement('span', { className: 'gantt__month-compact', text: month.compactLabel, attributes: { 'aria-hidden': 'true' } })
+        ]);
         label.style.left = `${month.offsetDays / totalDays * 100}%`;
         label.style.width = `${month.durationDays / totalDays * 100}%`;
         track.append(label);
@@ -1031,6 +1336,7 @@ function reconciliationEvidenceBadge(activity) {
 
 function renderGantt() {
     clear(elements.ganttRows);
+    ganttButtons.clear();
     renderReleaseSectionComparison(elements.ganttComparison, currentDatabase.releasePlan, 'gantt');
     const modules = getVisibleGanttModules(currentSchedule);
     const empty = modules.length === 0 && currentSchedule.actualActivities.length === 0;
@@ -1041,6 +1347,8 @@ function renderGantt() {
     const totalDays = Math.max(1, daysBetween(currentSchedule.startDate, currentSchedule.endDate) + 1);
     const locale = currentDatabase.metadata.locale;
     const months = getTimelineMonths(currentSchedule.startDate, currentSchedule.endDate, locale);
+    elements.ganttTable.style.setProperty('--timeline-min', `${Math.max(300, Math.min(800, totalDays * 1.52))}px`);
+    elements.ganttTimeline.replaceChildren(createGanttTrack(months, totalDays, true));
 
     currentSchedule.actualActivities.forEach(activity => {
         const track = createGanttTrack(months, totalDays);
@@ -1057,6 +1365,8 @@ function renderGantt() {
         bar.style.left = `${left}%`;
         bar.style.width = `${Math.max(width, 1.2)}%`;
         bar.style.background = activity.color;
+        const key = `actual:${activity.id}`;
+        ganttButtons.set(key, bar);
         bar.addEventListener('click', () => {
             const week = currentSchedule.actualWeeks.find(item => (
                 activity.startDate >= item.startDate && activity.startDate <= item.endDate
@@ -1064,8 +1374,7 @@ function renderGantt() {
             selectedActualWeekStart = week?.startDate || activity.startDate;
             selectedActualActivityId = activity.id;
             selectedModuleId = null;
-            renderSelectedWeek();
-            elements.weekDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            openGanttWeek(key);
         });
         track.append(bar);
 
@@ -1081,7 +1390,9 @@ function renderGantt() {
                 createElement('span', {
                     className: 'gantt__module-meta',
                     text: `${reconciliationKindLabel(activity.kind)} · ${activity.closedEntryCount} intervalli conclusi${activity.openEntryCount ? ` · ${activity.openEntryCount} in corso` : ''}`
-                })
+                }),
+                workPackageTargets(currentTopicNavigation.activities.get(activity.id)?.workPackageIds)
+                    || createElement('small', { text: 'Solo consuntivo, nessun work package attestato' })
             ]),
             createElement('div', { attributes: { role: 'cell' } }, [
                 createElement('strong', { text: formatElapsedSeconds(activity.taskElapsedSeconds) }),
@@ -1165,13 +1476,14 @@ function renderGantt() {
             bar.style.left = `${left}%`;
             bar.style.width = `${Math.max(width, 1.2)}%`;
             bar.style.background = module.color;
+            const key = `module:${module.id}`;
+            ganttButtons.set(key, bar);
             bar.addEventListener('click', () => {
                 selectedModuleId = module.id;
                 selectedActualWeekStart = null;
                 selectedActualActivityId = null;
                 selectedWeekIndex = 0;
-                renderSelectedWeek();
-                elements.weekDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                openGanttWeek(key);
             });
             track.append(bar);
         }
@@ -1213,18 +1525,8 @@ function renderSelectedActualWeek() {
                 text: `${formatDate(week.startDate, locale, { year: true })} — ${formatDate(week.endDate, locale, { year: true })}`
             })
         ]),
-        createElement('button', {
-            className: 'icon-button',
-            type: 'button',
-            text: '×',
-            attributes: { 'aria-label': 'Chiudi dettaglio' }
-        })
+        weekDetailActions()
     ]);
-    heading.querySelector('button').addEventListener('click', () => {
-        selectedActualWeekStart = null;
-        selectedActualActivityId = null;
-        renderSelectedWeek();
-    });
 
     const tabs = createElement('div', {
         className: 'week-tabs',
@@ -1241,6 +1543,7 @@ function renderSelectedActualWeek() {
             selectedActualWeekStart = actualWeek.startDate;
             selectedActualActivityId = null;
             renderSelectedWeek();
+            elements.weekDetail.querySelector('.week-tab[aria-pressed="true"]')?.focus({ preventScroll: true });
         });
         tabs.append(button);
     });
@@ -1251,6 +1554,10 @@ function renderSelectedActualWeek() {
 
 function renderSelectedWeek() {
     clear(elements.weekDetail);
+    if (ganttOrigin && !ganttButtons.has(ganttOrigin)) {
+        returnToGantt();
+        return;
+    }
     if (selectedActualWeekStart) {
         renderSelectedActualWeek();
         return;
@@ -1279,19 +1586,8 @@ function renderSelectedWeek() {
                 text: `${formatDate(agenda.weekStart, locale, { year: true })} — ${formatDate(agenda.weekEnd, locale, { year: true })}`
             })
         ]),
-        createElement('button', {
-            className: 'icon-button',
-            type: 'button',
-            text: '×',
-            attributes: { 'aria-label': 'Chiudi dettaglio' }
-        })
+        weekDetailActions()
     ]);
-    heading.querySelector('button').addEventListener('click', () => {
-        selectedModuleId = null;
-        selectedActualWeekStart = null;
-        selectedActualActivityId = null;
-        renderSelectedWeek();
-    });
 
     const tabs = createElement('div', { className: 'week-tabs', attributes: { 'aria-label': 'Settimane del modulo' } });
     for (let index = 0; index < module.weeks; index += 1) {
@@ -1309,6 +1605,7 @@ function renderSelectedWeek() {
         button.addEventListener('click', () => {
             selectedWeekIndex = index;
             renderSelectedWeek();
+            elements.weekDetail.querySelector('.week-tab[aria-pressed="true"]')?.focus({ preventScroll: true });
         });
         tabs.append(button);
     }
@@ -1341,12 +1638,17 @@ function renderSelectedWeek() {
                     })))
                     : createElement('p', { text: presentation.emptyContributorsText })
             ]);
-            allocations.append(createElement('article', { className: allocationClassNames.itemClassName }, [
+            allocations.append(createElement('article', {
+                className: allocationClassNames.itemClassName,
+                attributes: { id: `planned-topic-${allocation.topicId}`, 'data-topic-id': allocation.topicId }
+            }, [
                 createElement('strong', { text: presentation.title }),
                 createElement('span', {
                     className: 'allocation-pill__hours',
                     text: presentation.plannedHoursText
                 }),
+                linkList(topicIssueLinks(currentDatabase.releasePlan, allocation.topicId)),
+                workPackageTargets(currentTopicNavigation.topics.get(allocation.topicId)?.workPackageIds),
                 snapshotDetails
             ]));
         });
@@ -1466,7 +1768,8 @@ function renderWeeklyActualWork(presentation, selectedActivityId = null) {
             createElement('p', { text: activity.planImpact })
         ]);
         const activityNode = createElement('article', {
-            className: `allocation-pill allocation-pill--release weekly-actual-activity${activity.id === selectedActivityId ? ' weekly-actual-activity--selected' : ''}`
+            className: `allocation-pill allocation-pill--release weekly-actual-activity${activity.id === selectedActivityId ? ' weekly-actual-activity--selected' : ''}`,
+            attributes: { id: `actual-activity-${activity.id}` }
         }, [
             createElement('strong', { text: activity.title }),
             createElement('span', { className: 'weekly-actual-activity__kind', text: activity.kindLabel }),
@@ -1476,6 +1779,7 @@ function renderWeeklyActualWork(presentation, selectedActivityId = null) {
                 text: `Task attestati: ${activity.taskElapsedText} · tempo coperto: ${activity.dailyUnionText}`
             }),
             createElement('p', { text: activity.summary }),
+            workPackageTargets(currentTopicNavigation.activities.get(activity.id)?.workPackageIds),
             comparison
         ]);
         activityNode.style.setProperty('--actual-activity-color', activity.color);
@@ -1491,29 +1795,34 @@ function renderWeeklyActualWork(presentation, selectedActivityId = null) {
             day.groups.forEach(group => {
                 const intervalDetails = createElement('ul', { className: 'actual-session__details-list' });
                 group.intervals.forEach(interval => {
-                    intervalDetails.append(createElement('li', {}, [
+                    intervalDetails.append(createElement('li', { attributes: { id: `actual-entry-${interval.id}-${day.date}` } }, [
                         createElement('strong', { text: interval.timingText }),
                         createElement('span', { text: `${interval.roleTask}: ${interval.description}` })
                     ]));
                 });
-                const timeColumn = createElement('div', { className: 'session__time actual-session__time' });
-                group.timingLines.forEach(timingLine => {
-                    timeColumn.append(createElement('span', { text: timingLine }));
-                });
+                const related = group.relatedPullRequests.length
+                    ? createElement('ul', { className: 'actual-session__details-list' }, group.relatedPullRequests.map(row =>
+                        createElement('li', {}, [
+                            linkList([row.link, ...row.issues]),
+                            row.workPackages.length ? createElement('small', { text: `Work package: ${row.workPackages.join(' · ')}` }) : null
+                        ])))
+                    : null;
                 const content = createElement('div', {}, [
                     createElement('div', { className: 'session__title', text: group.activityTitle }),
                     createElement('div', {
                         className: 'session__description',
-                        text: `${group.referenceText} · ${group.elapsedText}`
-                    }),
+                        text: [...(group.links.length ? group.unlinkedReferences : [group.referenceText]), group.elapsedText].join(' · ')
+                    }, [linkList(group.links)]),
                     group.topicText
                         ? createElement('p', { className: 'actual-session__summary', text: group.topicText })
                         : null,
+                    workPackageTargets(group.workPackageIds),
                     createElement('details', { className: 'actual-session__details' }, [
                         createElement('summary', {
                             text: `Cosa è stato fatto · ${group.intervals.length} ${group.intervals.length === 1 ? 'intervallo' : 'intervalli'}`
                         }),
                         createElement('p', { text: group.descriptionText }),
+                        related,
                         intervalDetails,
                         group.workPackagesText
                             ? createElement('small', { text: `Work package: ${group.workPackagesText}` })
@@ -1522,16 +1831,15 @@ function renderWeeklyActualWork(presentation, selectedActivityId = null) {
                 ]);
                 const session = createElement('article', {
                     className: `session actual-session${group.activityId === selectedActivityId ? ' actual-session--selected' : ''}`
-                }, [timeColumn, content]);
+                }, [content]);
                 session.style.setProperty('--session-color', group.activityColor);
                 groups.append(session);
             });
-            const openText = day.openEntryCount
-                ? ` · ${day.openEntryCount} ${day.openEntryCount === 1 ? 'attività in corso' : 'attività in corso'}`
-                : '';
+            const openText = day.openEntryCount ? ` · ${day.openEntryCount} attività in corso` : '';
             days.append(createElement('section', { className: 'weekly-actual-day' }, [
                 createElement('div', { className: 'weekly-actual-day__heading' }, [
                     createElement('h4', { text: day.dayName }),
+                    createElement('span', { className: 'weekly-actual-day__clock', text: day.clockSpan }),
                     createElement('span', {
                         text: `Tempo coperto ${day.dailyUnionText} · somma task ${day.taskElapsedText}${openText}`
                     })
@@ -1981,6 +2289,26 @@ function bindEvents() {
 
     elements.settingsButton.addEventListener('click', openSettingsDialog);
     elements.editPlanButton.addEventListener('click', openPlanDialog);
+    installReleaseGuide();
+    elements.sectionNavToggle.addEventListener('click', () => {
+        const isOpen = elements.sectionNavToggle.getAttribute('aria-expanded') === 'true';
+        elements.sectionNavToggle.setAttribute('aria-expanded', String(!isOpen));
+    });
+    elements.sectionNav.addEventListener('click', event => {
+        const link = event.target.closest('a[href^="#"]');
+        if (!link) return;
+        const target = document.getElementById(link.hash.slice(1));
+        if (!target || target.closest('.hidden')) return;
+        event.preventDefault();
+        elements.sectionNavToggle.setAttribute('aria-expanded', 'false');
+        followReleaseTarget(target.closest('summary') || target);
+    });
+    elements.sectionNav.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && elements.sectionNavToggle.getAttribute('aria-expanded') === 'true') {
+            elements.sectionNavToggle.setAttribute('aria-expanded', 'false');
+            elements.sectionNavToggle.focus();
+        }
+    });
     elements.settingsForm.addEventListener('submit', applySettings);
     elements.planForm.addEventListener('submit', applyPlan);
 
