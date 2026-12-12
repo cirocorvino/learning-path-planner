@@ -21,6 +21,7 @@ import {
     getWeekAgenda
 } from './planner.js';
 import { normalizeDatabasePath } from './db-configuration.js';
+import { releaseGuide } from './release-guide.js';
 import {
     buildActualWorkLogPresentation,
     buildAllocationClassNames,
@@ -43,6 +44,8 @@ const elements = Object.fromEntries([
     'releaseGuideButton',
     'releaseGuideDialog',
     'releaseGuideContent',
+    'releaseGuideSection',
+    'releaseGuideJump',
     'releaseTopicIndex',
     'releaseTopicIndexContent',
     'ganttTimeline',
@@ -1143,30 +1146,47 @@ function renderReleaseTopicIndex() {
     }
 }
 
-const releaseGuide = {
-    plannerOverview: ['Riepilogo', 'Impegno, capacità, durata e fine del Gantt. Le ore pianificate sono stime di lavoro, non ore di orologio né una data di rilascio.'],
-    releaseDashboardTitle: ['Stato del rilascio', 'Snapshot e fonte del piano, scadenze di riferimento, capacità, riserva e vincoli. I periodi di attesa non sono ore di lavoro.'],
-    releaseScopeCards: ['Perimetri', 'Pilot, MVP pubblico e Visione sono letti con lo stesso peso funzionale per WP. La completezza riguarda il lavoro incluso; l’ampiezza dice quanto della Visione comprende. La readiness dipende dai gate.'],
-    releaseMetricSemantics: ['Come leggere queste misure', 'I pesi non sono ore. La percentuale WP in una settimana è uno snapshot corrente, non progresso di quella settimana. Un gate obbligatorio aperto impedisce il via libera.'],
-    releaseChangesTitle: ['Che cosa è cambiato', 'Confronto fra gli snapshot esplicitamente indicati. Distingue variazioni, sezioni invariate e dati non confrontabili.'],
-    releaseStateTitle: ['Che cosa significa oggi', 'Risultati già utilizzabili, lavoro parziale o non attivo, ostacoli al prossimo gate e prossimo passo. Il residuo tecnico non è una promessa di lancio.'],
-    criticalPathTitle: ['Percorso critico', 'Sequenza e dipendenze che condizionano le prossime tappe; altri filoni possono procedere in parallelo. I valori sono degli specifici WP.'],
-    forecastTitle: ['Previsioni', 'Minimo teorico, finestra realistica e prudenziale. Sono stime condizionate da capacità, evidenze, decisioni e attese, non date confermate.'],
-    workPackagesTitle: ['Work package', 'Risultato, stato, residuo, evidenze, stima e peso per area di lavoro. Le attività collegate portano al punto pianificato o storico quando attestato. Una attività condivisa non si somma due volte.'],
-    releaseActualWorkTitle: ['Consuntivo attestato', 'Intervalli e durate attestati, non un timesheet esaustivo. Tempo coperto conta le sovrapposizioni una volta; somma task le include. La fascia giornaliera non è la durata del lavoro.'],
-    gatesTitle: ['Gate', 'Criteri ed evidenze necessari per procedere. I work package collegati contribuiscono al gate; non ne certificano il superamento.'],
-    milestonesTitle: ['Milestone', 'Risultati di tappa. Le milestone aggregate rinviano ai gate pertinenti; i collegamenti diretti indicano contributi verificati, non nuove dipendenze.'],
-    releaseHistoryTitle: ['Storico e variazioni di perimetro', 'Decisioni e revisioni conservate nel tempo. Un cambio di denominatore può rendere non direttamente confrontabili due percentuali.'],
-    ganttTitle: ['Diagramma di Gantt', 'Moduli futuri, attività storiche riconciliate e indice degli argomenti. La riga è un aggregato: le barre aprono le settimane e i rimandi mostrano legami con i work package.'],
-    weekDetail: ['Dettaglio settimanale', 'Il futuro mostra allocazioni e stime; lo storico mostra giorni e intervalli attestati in «Cosa è stato fatto». «Torna al Gantt» ripristina la barra che ha aperto il dettaglio.']
-};
+function renderReleaseGuideSection(id, section) {
+    const panel = createElement('details', {
+        className: 'release-guide__section',
+        attributes: { id: `guide-${id}`, name: 'release-guide-sections' }
+    }, [
+        createElement('summary', {}, [createElement('h3', { text: section.title })]),
+        createElement('div', { className: 'release-guide__explanation' }, [
+            createElement('p', { className: 'release-guide__question', text: section.question }),
+            ...section.explanation.map(text => createElement('p', { text }))
+        ]),
+        createElement('div', { className: 'release-guide__example' }, [
+            createElement('h4', { text: `Prova così: ${section.example.title}` }),
+            createElement('ol', {}, section.example.steps.map(step => createElement('li', { text: step })))
+        ])
+    ]);
+    panel.addEventListener('toggle', () => {
+        if (panel.open) elements.releaseGuideSection.value = id;
+    });
+    return panel;
+}
+
+function openReleaseGuide() {
+    const sectionRows = Object.entries(releaseGuide).filter(([id]) => {
+        const section = document.getElementById(id);
+        return section && (id === 'weekDetail' || !section.closest('.hidden'));
+    });
+    elements.releaseGuideSection.replaceChildren(...sectionRows.map(([id, section]) =>
+        createElement('option', { value: id, text: section.title })));
+    const panels = sectionRows.map(([id, section]) => renderReleaseGuideSection(id, section));
+    if (panels.length) panels[0].open = true;
+    elements.releaseGuideContent.replaceChildren(...panels);
+    elements.releaseGuideDialog.showModal();
+    elements.releaseGuideContent.scrollTop = 0;
+}
 
 function installReleaseGuide() {
     for (const link of elements.sectionNav.querySelectorAll('a[href^="#"]')) {
         const id = link.hash.slice(1);
         const definition = releaseGuide[id];
         if (!definition) continue;
-        const [title, description] = definition;
+        const { title, tooltip } = definition;
         const tip = `section-tip-${id}`;
         const info = createElement('button', {
             className: 'section-nav__info', type: 'button', text: 'ⓘ',
@@ -1175,7 +1195,7 @@ function installReleaseGuide() {
         const row = createElement('div', { className: 'section-nav__item' });
         link.replaceWith(row);
         row.append(link, info, createElement('span', {
-            className: 'section-nav__tip', text: description, attributes: { id: tip, role: 'tooltip' }
+            className: 'section-nav__tip', text: tooltip, attributes: { id: tip, role: 'tooltip' }
         }));
         info.addEventListener('click', () => {
             info.removeAttribute('data-dismissed');
@@ -1196,16 +1216,12 @@ function installReleaseGuide() {
         });
     }
 
-    elements.releaseGuideButton.addEventListener('click', () => {
-        const sectionRows = Object.entries(releaseGuide).filter(([id]) => {
-            const section = document.getElementById(id);
-            return section && (id === 'weekDetail' || !section.closest('.hidden'));
-        });
-        elements.releaseGuideContent.replaceChildren(...sectionRows.map(([id, [title, description]]) => createElement('section', {}, [
-            createElement('h3', { text: title, attributes: { id: `guide-${id}` } }),
-            createElement('p', { text: description })
-        ])));
-        elements.releaseGuideDialog.showModal();
+    elements.releaseGuideButton.addEventListener('click', openReleaseGuide);
+    elements.releaseGuideJump.addEventListener('click', () => {
+        const panel = document.getElementById(`guide-${elements.releaseGuideSection.value}`);
+        if (!panel) return;
+        panel.open = true;
+        focusDestination(panel.querySelector('summary'), { block: 'start', inline: 'nearest' });
     });
     elements.releaseGuideDialog.addEventListener('close', () => {
         const button = elements.releaseGuideButton;

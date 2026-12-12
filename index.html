@@ -8,7 +8,7 @@
     <title>Learning Path Planner</title>
     <link rel="icon" type="image/svg+xml" href="Style/favicon.svg">
     <link rel="manifest" href="Style/manifest.json">
-    <link rel="stylesheet" href="Style/styles.css?v=8">
+    <link rel="stylesheet" href="Style/styles.css?v=9">
 </head>
 <body>
     <header class="hero">
@@ -244,6 +244,11 @@
                 <h2 id="releaseGuideTitle">Guida al piano</h2>
                 <button class="icon-button" aria-label="Chiudi guida" autofocus>×</button>
             </div>
+            <div class="release-guide__index">
+                <label for="releaseGuideSection">Vai alla sezione</label>
+                <select id="releaseGuideSection"></select>
+                <button id="releaseGuideJump" class="button button--secondary" type="button" aria-controls="releaseGuideContent">Vai</button>
+            </div>
             <div id="releaseGuideContent" class="release-guide__sections"></div>
             <div class="dialog__actions"><button class="button button--ghost">Chiudi</button></div>
         </form>
@@ -366,6 +371,6 @@
         </form>
     </dialog>
 
-    <script defer src="js/app.bundle.js?v=8"></script>
+    <script defer src="js/app.bundle.js?v=9"></script>
 </body>
 </html>

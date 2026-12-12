@@ -1764,17 +1764,97 @@ code {
     margin-top: 0.5rem;
 }
 
-.release-guide__sections {
+.dialog.release-guide {
+    width: min(760px, calc(100% - 2rem));
+}
+
+.release-guide form {
     display: grid;
-    gap: 0.75rem;
+    grid-template-rows: auto auto minmax(0, 1fr) auto;
+    gap: 0.8rem;
+    max-height: min(46rem, calc(100dvh - 2rem));
 }
 
-.release-guide__sections section {
-    border-bottom: 1px solid var(--line);
+.release-guide__index {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) max-content;
+    gap: 0.35rem 0.55rem;
+    align-items: stretch;
 }
 
-.release-guide__sections p {
-    margin-bottom: 0.6rem;
+.release-guide__index label {
+    grid-column: 1 / -1;
+    font-weight: 700;
+}
+
+.release-guide__index select {
+    width: 100%;
+    min-width: 0;
+}
+
+.release-guide__sections {
+    min-height: 0;
+    padding: 0.15rem 0.4rem 0.15rem 0.2rem;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scroll-padding-top: 0.2rem;
+    border-block: 1px solid var(--line);
+}
+
+.release-guide__section + .release-guide__section {
+    border-top: 1px solid var(--line);
+}
+
+.release-guide__section summary {
+    padding: 0.7rem 0.2rem;
+    cursor: pointer;
+    overflow-wrap: anywhere;
+}
+
+.release-guide__section h3 {
+    display: inline;
+    margin: 0;
+    font-size: 1rem;
+}
+
+.release-guide__explanation,
+.release-guide__example {
+    margin: 0 0.2rem 0.7rem;
+    line-height: 1.5;
+    overflow-wrap: anywhere;
+}
+
+.release-guide__explanation p {
+    margin: 0 0 0.6rem;
+}
+
+.release-guide__question {
+    font-weight: 750;
+}
+
+.release-guide__example {
+    padding: 0.65rem 0.8rem;
+    border-inline-start: 3px solid #0f766e;
+    background: #f0f8f6;
+}
+
+.release-guide__example h4,
+.release-guide__example ol {
+    margin: 0;
+}
+
+.release-guide__example ol {
+    padding-inline-start: 1.25rem;
+}
+
+.release-guide__example li {
+    margin-top: 0.4rem;
+}
+
+.release-guide .dialog__actions {
+    margin: 0;
+    padding: 0;
+    border: 0;
 }
 
 .gantt__row {

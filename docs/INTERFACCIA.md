@@ -134,7 +134,7 @@ Il menu **Sezioni** porta alle parti disponibili del piano e rimane raggiungibil
 
 Le righe del Gantt scorrono in una regione interna mentre intestazioni e mesi restano visibili. L'indice delle attività conserva i rimandi ai WP, anche senza issue o date. Dai WP si può aprire la settimana esatta o la voce attestata che corrisponde al topic; se esiste soltanto una riconciliazione aggregata, il rimando non afferma che esista un singolo intervallo. Gate e milestone rimandano alle evidenze di rilascio pertinenti senza cambiare le condizioni del piano.
 
-**Guida al piano** raccoglie le sintesi delle sezioni e delle misure. Gli stessi testi sono consultabili dai pulsanti informativi del menu con puntatore, tastiera o tocco.
+**Guida al piano**, nel menu **Sezioni**, parte dalle domande di consultazione. Ogni voce spiega che cosa si trova nella sezione, come leggere i dati e propone **Prova così**, con passi che non cambiano il piano. L'indice **Vai alla sezione** raggiunge direttamente la voce scelta; il dettaglio settimanale è spiegato anche quando è chiuso. I pulsanti informativi del menu offrono invece una sintesi breve, con puntatore, tastiera o tocco. Chiudendo la guida con il pulsante o con Escape, il focus torna al comando che l'ha aperta.
 
 Il Gantt rappresenta i moduli in sequenza. Ogni riga riporta nome, impegno, numero di settimane, periodo e barra temporale colorata. Nei piani di rilascio può inoltre mostrare lo **stato medio dei WP collegati**: è la media aritmetica dei WP distinti associati ai topic del modulo, con elenco dei contributori e date di revisione. Non è avanzamento temporale del modulo né forecast.
 
