@@ -5,6 +5,7 @@ import test from 'node:test';
 import { normalizeDatabase, updateDatabase } from '../js/model.js';
 import {
     buildPlanSchedule,
+    buildReleaseTopicNavigation,
     getActualWorkWeeks,
     getForecastStartDate,
     getReconciledActualActivities,
@@ -59,6 +60,35 @@ test('costruisce un Gantt sequenziale con una settimana buffer', () => {
     assert.equal(schedule.startDate, '2026-08-03');
     assert.equal(schedule.endDate, '2026-08-23');
     assert.deepEqual(schedule.modules.map(module => module.weeks), [1, 1, 1]);
+});
+
+test('distingue navigazione condivisa, allocazione, riga storica, intervallo e completamento senza data', () => {
+    const data = database();
+    const [first, second] = data.plan.modules[0].topics;
+    data.plan.modules[0].topics.push({ ...second, id: 'without-date', title: 'Senza data' });
+    data.state.progress['without-date'] = { completedMinutes: second.estimatedMinutes, completed: true };
+    const schedule = buildPlanSchedule(data);
+    data.releasePlan = {
+        workPackages: [{ id: 'wp-a', topicIds: [first.id, second.id, 'without-date'] }, { id: 'wp-b', topicIds: [first.id] }],
+        actualWorkLog: { entries: [{
+            id: 'e1', topicId: first.id, date: '2026-08-03', workPackageIds: ['wp-a'],
+            timing: { kind: 'clock_interval' }
+        }] }
+    };
+    schedule.actualWeeks = [{ startDate: '2026-08-03', endDate: '2026-08-09' }];
+    schedule.actualActivities = [{
+        id: 'a1', sourceTopicIds: [second.id], entryIds: ['e1']
+    }, { id: 'no-topic', sourceTopicIds: [], entryIds: [] }];
+    const result = buildReleaseTopicNavigation(data, schedule);
+    const planned = result.topics.get(first.id);
+    assert.deepEqual(planned.workPackageIds, ['wp-a', 'wp-b']);
+    assert.equal(planned.planned.weekIndex, 0);
+    assert.equal(planned.history.entryId, 'e1');
+    assert.deepEqual(result.topics.get(second.id).history, { weekStart: '2026-08-03', activityId: 'a1' });
+    assert.equal(result.topics.get('without-date').completed, true);
+    assert.equal(result.topics.get('without-date').planned, null);
+    assert.equal(result.topics.get('without-date').history, null);
+    assert.deepEqual(result.activities.get('no-topic').workPackageIds, []);
 });
 
 test('riusa il Gantt della vista senza ricalcolarlo e legge il residuo aggiornato', () => {

@@ -2,9 +2,9 @@ export const DATABASE_KIND = 'learning-planner-database';
 export const PLAN_KIND = 'learning-plan';
 export const SCHEMA_VERSION = 2;
 export const RELEASE_DATABASE_SCHEMA_VERSION = 3;
-export const RELEASE_PLAN_SCHEMA_VERSION = 7;
+export const RELEASE_PLAN_SCHEMA_VERSION = 8;
 
-const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, RELEASE_PLAN_SCHEMA_VERSION];
+const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, 7, RELEASE_PLAN_SCHEMA_VERSION];
 const RELEASE_SCHEDULE_MODES = ['clock_slots', 'abstract_weekly_capacity'];
 const RELEASE_EFFORT_UNITS = ['clock_minutes', 'agentic_equivalent_minutes'];
 const RELEASE_COMPARISON_STATUSES = ['changed', 'unchanged', 'not_comparable'];
@@ -1929,6 +1929,15 @@ function normalizeReleasePlan(input, topicIds, moduleIds) {
         });
     }
 
+    function linkedWorkPackages(item, path) {
+        if (releasePlanSchemaVersion < 8) return {};
+        const ids = normalizeStringList(item.workPackageIds ?? [], `${path}.workPackageIds`, 120);
+        if (new Set(ids).size !== ids.length || ids.some(id => !workPackageIds.has(id))) {
+            throw new Error(`${path}.workPackageIds contiene un WP sconosciuto o duplicato.`);
+        }
+        return { workPackageIds: ids };
+    }
+
     const gates = requireArray(source.gates, 'releasePlan.gates').map((gate, index) => {
         const path = `releasePlan.gates[${index}]`;
         requireObject(gate, path);
@@ -1943,6 +1952,7 @@ function normalizeReleasePlan(input, topicIds, moduleIds) {
             status: validStatus(gate.status, `${path}.status`),
             owner: requiredString(gate.owner, `${path}.owner`, 160),
             requiredFor,
+            ...linkedWorkPackages(gate, path),
             criteria: normalizeStringList(gate.criteria, `${path}.criteria`, 1000),
             evidence: normalizeStringList(gate.evidence, `${path}.evidence`, 1000),
             decision: optionalString(gate.decision, 1000),
@@ -2010,6 +2020,7 @@ function normalizeReleasePlan(input, topicIds, moduleIds) {
             kind: requiredString(milestone.kind, `${path}.kind`, 80),
             forecastId,
             gateIds: milestoneGateIds,
+            ...linkedWorkPackages(milestone, path),
             description: requiredString(milestone.description, `${path}.description`, 1000)
         };
     });

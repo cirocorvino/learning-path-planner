@@ -179,7 +179,44 @@ code {
     color: #115e59;
 }
 
-.planner-shell :is(h2, h3, summary, .weekly-actual-day, #plannerOverview) {
+.section-nav__item {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: start;
+}
+
+.section-nav__item[hidden],
+.section-nav__info[hidden],
+#releaseGuideButton[hidden] {
+    display: none;
+}
+
+.section-nav__info {
+    width: 1.8rem;
+    min-height: 1.8rem;
+    align-self: start;
+    padding: 0;
+    border: 0;
+    border-radius: 0.25rem;
+    color: #17438b;
+    background: transparent;
+}
+
+.section-nav__tip {
+    display: none;
+    grid-column: 1 / -1;
+    padding: 0.4rem 0.5rem;
+    color: #1e293b;
+    background: #e8f4f1;
+    font-size: 0.78rem;
+    overflow-wrap: anywhere;
+}
+
+.section-nav__info:not([data-dismissed]):is(:hover, :focus-visible, [aria-expanded="true"]) + .section-nav__tip {
+    display: block;
+}
+
+.planner-shell :is(h2, h3, summary, [data-topic-id], .weekly-actual-day, .release-table tr, .actual-session li, #plannerOverview) {
     scroll-margin-top: 4.25rem;
 }
 
@@ -1655,7 +1692,9 @@ code {
 
 .gantt {
     --timeline-min: 18rem;
-    overflow-x: auto;
+    max-height: min(64dvh, 38rem);
+    overflow: auto;
+    scroll-padding-top: 3.75rem;
 }
 
 .gantt__header,
@@ -1668,12 +1707,74 @@ code {
 }
 
 .gantt__header {
+    position: sticky;
+    top: 0;
+    z-index: 3;
     padding: 0.65rem 0.8rem;
+    background: var(--surface);
+    border-bottom: 1px solid var(--line);
     color: var(--muted);
     font-size: 0.75rem;
     font-weight: 800;
     letter-spacing: 0.08em;
     text-transform: uppercase;
+}
+
+.delivery-links,
+.delivery-topics,
+.release-topic-index__items {
+    margin-top: 0.45rem;
+    font-size: 0.8rem;
+    overflow-wrap: anywhere;
+}
+
+.delivery-links ul,
+.delivery-topics ul,
+.topic-locations {
+    margin: 0.2rem 0;
+    padding-inline-start: 1rem;
+}
+
+.delivery-links a,
+.delivery-topics a,
+.topic-locations a {
+    color: #17438b;
+    text-decoration: underline;
+    text-underline-offset: 0.15rem;
+}
+
+.release-topic-index {
+    margin-top: 0.85rem;
+}
+
+.release-topic-index summary,
+.delivery-topics summary {
+    cursor: pointer;
+    font-weight: 750;
+}
+
+.release-topic-index__module {
+    margin-top: 0.45rem;
+    border-top: 1px solid var(--line);
+    padding-top: 0.45rem;
+}
+
+.release-topic-index__items > li + li,
+.delivery-topics > ul > li + li {
+    margin-top: 0.5rem;
+}
+
+.release-guide__sections {
+    display: grid;
+    gap: 0.75rem;
+}
+
+.release-guide__sections section {
+    border-bottom: 1px solid var(--line);
+}
+
+.release-guide__sections p {
+    margin-bottom: 0.6rem;
 }
 
 .gantt__row {

@@ -8,7 +8,7 @@
     <title>Learning Path Planner</title>
     <link rel="icon" type="image/svg+xml" href="Style/favicon.svg">
     <link rel="manifest" href="Style/manifest.json">
-    <link rel="stylesheet" href="Style/styles.css?v=7">
+    <link rel="stylesheet" href="Style/styles.css?v=8">
 </head>
 <body>
     <header class="hero">
@@ -32,7 +32,10 @@
         <div id="sectionNavLinks" class="section-nav__links">
             <a href="#plannerOverview">Riepilogo</a>
             <a href="#releaseDashboardTitle">Stato del rilascio</a>
+            <a href="#releaseScopeCards">Perimetri</a>
+            <a href="#releaseMetricSemantics">Come leggere queste misure</a>
             <a href="#releaseChangesTitle">Che cosa è cambiato</a>
+            <a href="#releaseStateTitle">Che cosa significa oggi</a>
             <a href="#criticalPathTitle">Percorso critico</a>
             <a href="#forecastTitle">Previsioni</a>
             <a href="#workPackagesTitle">Work package</a>
@@ -41,6 +44,8 @@
             <a href="#milestonesTitle">Milestone</a>
             <a href="#releaseHistoryTitle">Storico</a>
             <a href="#ganttTitle">Gantt</a>
+            <a href="#weekDetail">Dettaglio settimanale</a>
+            <button id="releaseGuideButton" class="button button--ghost" type="button" aria-haspopup="dialog" hidden>Guida al piano</button>
         </div>
     </nav>
     <main class="layout">
@@ -223,11 +228,26 @@
                 </div>
                 <div id="ganttRows" class="gantt__rows"></div>
             </div>
+            <details id="releaseTopicIndex" class="release-topic-index hidden">
+                <summary>Indice delle attività e dei work package</summary>
+                <div id="releaseTopicIndexContent"></div>
+            </details>
         </section>
 
         <section id="weekDetail" class="card week-detail hidden" aria-live="polite"></section>
     </main>
     </div>
+
+    <dialog id="releaseGuideDialog" class="dialog release-guide" aria-labelledby="releaseGuideTitle">
+        <form method="dialog">
+            <div class="dialog__header">
+                <h2 id="releaseGuideTitle">Guida al piano</h2>
+                <button class="icon-button" aria-label="Chiudi guida" autofocus>×</button>
+            </div>
+            <div id="releaseGuideContent" class="release-guide__sections"></div>
+            <div class="dialog__actions"><button class="button button--ghost">Chiudi</button></div>
+        </form>
+    </dialog>
 
     <dialog id="settingsDialog" class="dialog">
         <form id="settingsForm" method="dialog">
@@ -346,6 +366,6 @@
         </form>
     </dialog>
 
-    <script defer src="js/app.bundle.js?v=7"></script>
+    <script defer src="js/app.bundle.js?v=8"></script>
 </body>
 </html>

@@ -506,6 +506,7 @@ function groupWeeklyEntries(entries, activityByEntryId, releasePlan) {
                 descriptions: [],
                 roles: [],
                 workPackages: [],
+                workPackageIds: new Set(),
                 elapsedSeconds: 0,
                 openEntryCount: 0,
                 intervals: [],
@@ -517,6 +518,7 @@ function groupWeeklyEntries(entries, activityByEntryId, releasePlan) {
         group.descriptions.push(entry.description);
         group.roles.push(entry.roleTask);
         group.workPackages.push(entry.workPackagesText);
+        entry.workPackageIds?.forEach(id => group.workPackageIds.add(id));
         group.elapsedSeconds += entry.dayElapsedSeconds;
         if (entry.timingKind === 'open_interval') group.openEntryCount += 1;
         group.intervals.push({
@@ -534,6 +536,7 @@ function groupWeeklyEntries(entries, activityByEntryId, releasePlan) {
         descriptionText: uniqueText(group.descriptions).join(' '),
         rolesText: uniqueText(group.roles).join(' · '),
         workPackagesText: uniqueText(group.workPackages).join(' · '),
+        workPackageIds: [...group.workPackageIds],
         elapsedText: formatElapsedSeconds(group.elapsedSeconds)
     })).sort((left, right) => left.firstTimingKey.localeCompare(right.firstTimingKey));
 }

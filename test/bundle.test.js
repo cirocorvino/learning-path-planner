@@ -67,8 +67,8 @@ test('rende collassabili i pannelli release senza collassare la schedulazione gi
     assert.match(index, /id="releaseContextComparison"/);
     assert.match(index, /id="ganttComparison"/);
     assert.match(index, /id="releaseWorkPackagesSummary"/);
-    assert.match(index, /<script defer src="js\/app\.bundle\.js\?v=7"><\/script>/);
-    assert.match(index, /<link rel="stylesheet" href="Style\/styles\.css\?v=7">/);
+    assert.match(index, /<script defer src="js\/app\.bundle\.js\?v=\d+"><\/script>/);
+    assert.match(index, /<link rel="stylesheet" href="Style\/styles\.css\?v=\d+">/);
     assert.match(index, /<summary[^>]*release-panel__summary/);
     assert.doesNotMatch(index, /<details[^>]*id="weekDetail"/);
 });

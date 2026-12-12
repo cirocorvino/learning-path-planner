@@ -132,6 +132,10 @@ Ogni giorno presenta una riga sintetica per ruolo. La seconda colonna riporta il
 
 Il menu **Sezioni** porta alle parti disponibili del piano e rimane raggiungibile durante lo scorrimento. Su schermi stretti si apre con un comando compatto. La timeline scorre orizzontalmente quando necessario; intestazione e barre condividono la stessa scala. Gennaio espone l'anno breve, ad esempio **GEN 27** oppure **G 27**.
 
+Le righe del Gantt scorrono in una regione interna mentre intestazioni e mesi restano visibili. L'indice delle attività conserva i rimandi ai WP, anche senza issue o date. Dai WP si può aprire la settimana esatta o la voce attestata che corrisponde al topic; se esiste soltanto una riconciliazione aggregata, il rimando non afferma che esista un singolo intervallo. Gate e milestone rimandano alle evidenze di rilascio pertinenti senza cambiare le condizioni del piano.
+
+**Guida al piano** raccoglie le sintesi delle sezioni e delle misure. Gli stessi testi sono consultabili dai pulsanti informativi del menu con puntatore, tastiera o tocco.
+
 Il Gantt rappresenta i moduli in sequenza. Ogni riga riporta nome, impegno, numero di settimane, periodo e barra temporale colorata. Nei piani di rilascio può inoltre mostrare lo **stato medio dei WP collegati**: è la media aritmetica dei WP distinti associati ai topic del modulo, con elenco dei contributori e date di revisione. Non è avanzamento temporale del modulo né forecast.
 
 Selezionando la barra di un modulo si apre il relativo dettaglio settimanale. Le date vengono ricalcolate quando cambiano stime, target, disponibilità o eccezioni.
