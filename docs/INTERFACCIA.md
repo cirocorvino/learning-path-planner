@@ -136,6 +136,8 @@ Le righe del Gantt scorrono in una regione interna mentre intestazioni e mesi re
 
 **Guida al piano**, nel menu **Sezioni**, parte dalle domande di consultazione. Ogni voce spiega che cosa si trova nella sezione, come leggere i dati e propone **Prova così**, con passi che non cambiano il piano. L'indice **Vai alla sezione** raggiunge direttamente la voce scelta; il dettaglio settimanale è spiegato anche quando è chiuso. I pulsanti informativi del menu offrono invece una sintesi breve, con puntatore, tastiera o tocco. Chiudendo la guida con il pulsante o con Escape, il focus torna al comando che l'ha aperta.
 
+L'ultima voce, **Casi d’uso**, mostra percorsi completi che combinano più sezioni. Ogni caso chiarisce da quale domanda partire, quali riscontri cercare e quale decisione o informazione riportare, senza modificare il piano.
+
 Il Gantt rappresenta i moduli in sequenza. Ogni riga riporta nome, impegno, numero di settimane, periodo e barra temporale colorata. Nei piani di rilascio può inoltre mostrare lo **stato medio dei WP collegati**: è la media aritmetica dei WP distinti associati ai topic del modulo, con elenco dei contributori e date di revisione. Non è avanzamento temporale del modulo né forecast.
 
 Selezionando la barra di un modulo si apre il relativo dettaglio settimanale. Le date vengono ricalcolate quando cambiano stime, target, disponibilità o eccezioni.

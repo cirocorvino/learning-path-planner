@@ -144,7 +144,7 @@ const modules = [
         name: 'releaseGuideApi',
         file: 'js/release-guide.js',
         prelude: '',
-        exports: ['releaseGuide']
+        exports: ['releaseGuide', 'releaseGuideCases']
     },
     {
         name: null,
@@ -154,7 +154,7 @@ const modules = [
             'const { buildPlanSchedule, buildReleaseTopicNavigation, daysBetween, formatDate, formatDayName, formatDuration, getModuleWeekAllocations, getTimelineMonths, getVisibleGanttModules, getWeekAgenda } = plannerApi;',
             'const { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks } = releasePresentationApi;',
             'const { normalizeDatabasePath } = configurationApi;',
-            'const { releaseGuide } = releaseGuideApi;',
+            'const { releaseGuide, releaseGuideCases } = releaseGuideApi;',
             'const { plannerStore } = storeApi;'
         ].join('\n'),
         exports: []

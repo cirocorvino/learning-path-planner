@@ -241,3 +241,50 @@ export const releaseGuide = {
         }
     }
 };
+
+export const releaseGuideCases = {
+    title: 'Casi d’uso',
+    cases: [
+        {
+            title: 'Qual è la prossima attività in piano?',
+            need: 'Vuoi capire da quale lavoro partire, in quale settimana è previsto e se è già possibile avviarlo.',
+            steps: [
+                'In Stato del rilascio leggi la data dopo stato verificato. In Gantt usa la colonna Periodo per trovare, a partire da quella data, il primo modulo con lavoro residuo. Salta le righe storiche e le settimane di solo recupero: la prima riga del Gantt non è necessariamente lavoro futuro.',
+                'Apri la barra del modulo. Nel Dettaglio settimanale controlla le date della settimana e leggi le attività con Ore pianificate. Nel piano ProfAssistant verificato il 9 dicembre, la settimana 14–20 dicembre di Onda 5 - Validazione prodotto e design dei gate live inizia con QA incrociata del pacchetto Word e preparazione del gate PO pilot-ready, stimata in 8 ore-equivalenti. È un’allocazione, non un appuntamento.',
+                'Dalla scheda dell’attività apri il collegamento al Work package. Nell’esempio è Definizione e validazione Documento di Progetto: confronta Risultato concreto, Resta da fare e Dipendenze decisive. Se trovi una issue pertinente, aprila e leggi i criteri di accettazione disponibili.',
+                'Se il lavoro dipende da una decisione, da una prova o da una consegna altrui, controlla il criterio in Gate e, se serve, il suo posto nel Percorso critico. Nell’esempio si può preparare la revisione in parallelo; il via libera è un passaggio distinto, da verificare in Baseline prodotto pilot-ready.'
+            ],
+            result: 'Annota attività, settimana, WP e issue se disponibile, risultato atteso e condizione ancora da soddisfare. Se nell’Indice delle attività e dei work package manca una collocazione, indica «senza settimana pianificata» e chiedi conferma prima di proporre una data.'
+        },
+        {
+            title: 'Che cosa possiamo fare mentre una dipendenza è bloccata?',
+            need: 'Una verifica è in attesa; vuoi distinguere il lavoro che può avanzare da quello che deve aspettare.',
+            steps: [
+                'In Che cosa significa oggi leggi Blocca il prossimo gate. Apri Gate, trova la verifica citata e individua il criterio mancante: per esempio una prova tecnica, un’approvazione o il reclutamento.',
+                'In Percorso critico distingui ciò che deve succedere in sequenza dai filoni che convergono più avanti. Se una prova integrata della ricerca dei percorsi attende la calibrazione della qualità, controlla se il filone operativo ha lavoro autonomo.',
+                'Apri il Work package del lavoro candidato e leggi Dipendenze decisive e Resta da fare. Usa Attività collegate per cercare una settimana. Se un’attività è indipendente ma prevista più avanti, trattala come proposta di anticipo, non come modifica già approvata.'
+            ],
+            result: 'Porta al team due indicazioni separate: che cosa resta bloccato e quale attività indipendente è pronta, oppure può essere proposta per un anticipo.'
+        },
+        {
+            title: 'Questa attività è già stata svolta e quale PR la documenta?',
+            need: 'Vuoi evitare di riprogrammare un lavoro già fatto e ritrovare una prova leggibile della consegna.',
+            steps: [
+                'Dal Work package apri Attività collegate oppure cerca il titolo nell’Indice delle attività e dei work package sotto Gantt. Un rimando storico mostra che c’è lavoro attestato; una settimana futura indica il lavoro che il piano prevede ancora.',
+                'Apri il rimando storico. Per esempio, da Ripresa - Esiti misti e recupero selettivo LPD vai alla settimana del 9 novembre e apri Cosa è stato fatto sotto martedì 10 novembre. Da lì puoi distinguere le attività e seguire le PR #273 e #277.',
+                'In GitHub controlla se la PR è stata integrata e quale comportamento documenta. Torna al WP e confronta la prova con Stato reale e Resta da fare: una consegna può chiudere quella parte e lasciare altre prove o attività aperte.'
+            ],
+            result: 'Riporta il risultato riscontrato, la PR e gli eventuali limiti. Se l’attività è marcata completata ma senza registrazione datata, cita il riferimento disponibile e lascia la data come non attestata.'
+        },
+        {
+            title: 'Come spiego al team che il lavoro o la previsione sono cambiati?',
+            need: 'Devi dare un aggiornamento breve senza confondere un cambio al calendario con una nuova data di rilascio.',
+            steps: [
+                'In Che cosa è cambiato leggi quali due versioni sono confrontate. Cerca la variazione in Gantt o Previsioni e controlla Prima e Ora. Usa Storico e variazioni di perimetro se devi spiegare una decisione anteriore a quel confronto.',
+                'In Gantt apri il modulo interessato e confronta le Ore pianificate del Dettaglio settimanale con ciò che è stato tolto o aggiunto. Se la causa è lavoro già svolto, cerca una conferma nel Consuntivo attestato.',
+                'In Previsioni verifica se è cambiata la finestra della tappa rilevante. In Gate controlla se resta una condizione aperta. Nel piano ProfAssistant il residuo è sceso dopo il controllo delle attività future, mentre le finestre di rilascio sono rimaste invariate.'
+            ],
+            result: 'Comunica quale lavoro è cambiato, quale settimana ne risente e se la finestra è cambiata o no. Indica separatamente i blocchi e le decisioni ancora necessarie.'
+        }
+    ]
+};

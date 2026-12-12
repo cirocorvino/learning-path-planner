@@ -21,7 +21,7 @@ import {
     getWeekAgenda
 } from './planner.js';
 import { normalizeDatabasePath } from './db-configuration.js';
-import { releaseGuide } from './release-guide.js';
+import { releaseGuide, releaseGuideCases } from './release-guide.js';
 import {
     buildActualWorkLogPresentation,
     buildAllocationClassNames,
@@ -1147,11 +1147,16 @@ function renderReleaseTopicIndex() {
 }
 
 function renderReleaseGuideSection(id, section) {
-    const panel = createElement('details', {
-        className: 'release-guide__section',
-        attributes: { id: `guide-${id}`, name: 'release-guide-sections' }
-    }, [
-        createElement('summary', {}, [createElement('h3', { text: section.title })]),
+    const content = section.cases ? section.cases.map(story =>
+        createElement('div', { className: 'release-guide__example release-guide__case' }, [
+            createElement('h4', { text: story.title }),
+            createElement('p', { text: story.need }),
+            createElement('ol', {}, story.steps.map(step => createElement('li', { text: step }))),
+            createElement('p', {}, [
+                createElement('strong', { text: 'Esito: ' }),
+                createElement('span', { text: story.result })
+            ])
+        ])) : [
         createElement('div', { className: 'release-guide__explanation' }, [
             createElement('p', { className: 'release-guide__question', text: section.question }),
             ...section.explanation.map(text => createElement('p', { text }))
@@ -1160,6 +1165,13 @@ function renderReleaseGuideSection(id, section) {
             createElement('h4', { text: `Prova così: ${section.example.title}` }),
             createElement('ol', {}, section.example.steps.map(step => createElement('li', { text: step })))
         ])
+    ];
+    const panel = createElement('details', {
+        className: 'release-guide__section',
+        attributes: { id: `guide-${id}`, name: 'release-guide-sections' }
+    }, [
+        createElement('summary', {}, [createElement('h3', { text: section.title })]),
+        ...content
     ]);
     panel.addEventListener('toggle', () => {
         if (panel.open) elements.releaseGuideSection.value = id;
@@ -1172,6 +1184,7 @@ function openReleaseGuide() {
         const section = document.getElementById(id);
         return section && (id === 'weekDetail' || !section.closest('.hidden'));
     });
+    sectionRows.push(['useCases', releaseGuideCases]);
     elements.releaseGuideSection.replaceChildren(...sectionRows.map(([id, section]) =>
         createElement('option', { value: id, text: section.title })));
     const panels = sectionRows.map(([id, section]) => renderReleaseGuideSection(id, section));

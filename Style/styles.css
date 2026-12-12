@@ -1851,6 +1851,10 @@ code {
     margin-top: 0.4rem;
 }
 
+.release-guide__case p {
+    margin: 0.45rem 0 0;
+}
+
 .release-guide .dialog__actions {
     margin: 0;
     padding: 0;
