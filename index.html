@@ -8,7 +8,7 @@
     <title>Learning Path Planner</title>
     <link rel="icon" type="image/svg+xml" href="Style/favicon.svg">
     <link rel="manifest" href="Style/manifest.json">
-    <link rel="stylesheet" href="Style/styles.css?v=6.3">
+    <link rel="stylesheet" href="Style/styles.css?v=7">
 </head>
 <body>
     <header class="hero">
@@ -26,8 +26,25 @@
         </div>
     </header>
 
+    <div class="planner-shell">
+    <nav id="sectionNav" class="section-nav" aria-label="Sezioni del Planner">
+        <button id="sectionNavToggle" class="section-nav__toggle button button--ghost" type="button" aria-expanded="false" aria-controls="sectionNavLinks">Sezioni</button>
+        <div id="sectionNavLinks" class="section-nav__links">
+            <a href="#plannerOverview">Riepilogo</a>
+            <a href="#releaseDashboardTitle">Stato del rilascio</a>
+            <a href="#releaseChangesTitle">Che cosa è cambiato</a>
+            <a href="#criticalPathTitle">Percorso critico</a>
+            <a href="#forecastTitle">Previsioni</a>
+            <a href="#workPackagesTitle">Work package</a>
+            <a href="#releaseActualWorkTitle">Consuntivo</a>
+            <a href="#gatesTitle">Gate</a>
+            <a href="#milestonesTitle">Milestone</a>
+            <a href="#releaseHistoryTitle">Storico</a>
+            <a href="#ganttTitle">Gantt</a>
+        </div>
+    </nav>
     <main class="layout">
-        <section class="toolbar card" aria-label="Azioni database">
+        <section id="plannerOverview" class="toolbar card" aria-label="Azioni database">
             <div class="toolbar__group">
                 <button id="newDatabaseButton" class="button button--ghost" type="button" disabled>Nuovo</button>
                 <button id="openDatabaseButton" class="button button--secondary" type="button">Apri database</button>
@@ -189,7 +206,7 @@
             <div class="section-heading">
                 <div>
                     <span class="eyebrow eyebrow--dark">Piano sequenziale</span>
-                    <h2 id="ganttTitle">Diagramma di Gantt</h2>
+                    <h2 id="ganttTitle" tabindex="-1">Diagramma di Gantt</h2>
                 </div>
                 <p id="planPeriod" class="muted"></p>
             </div>
@@ -197,12 +214,12 @@
             <div id="ganttEmpty" class="empty hidden">
                 Il piano non contiene ancora moduli. Usa “Moduli e argomenti” per iniziare.
             </div>
-            <div id="ganttTable" class="gantt" role="table" aria-label="Moduli del percorso">
+            <div id="ganttTable" class="gantt" role="table" aria-label="Moduli del percorso" tabindex="0">
                 <div class="gantt__header" role="row">
                     <span role="columnheader">Modulo</span>
                     <span role="columnheader">Impegno</span>
                     <span role="columnheader">Periodo</span>
-                    <span role="columnheader">Timeline</span>
+                    <div id="ganttTimeline" role="columnheader" aria-label="Calendario"></div>
                 </div>
                 <div id="ganttRows" class="gantt__rows"></div>
             </div>
@@ -210,6 +227,7 @@
 
         <section id="weekDetail" class="card week-detail hidden" aria-live="polite"></section>
     </main>
+    </div>
 
     <dialog id="settingsDialog" class="dialog">
         <form id="settingsForm" method="dialog">
@@ -328,6 +346,6 @@
         </form>
     </dialog>
 
-    <script defer src="js/app.bundle.js?v=6.3"></script>
+    <script defer src="js/app.bundle.js?v=7"></script>
 </body>
 </html>

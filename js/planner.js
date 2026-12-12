@@ -68,7 +68,8 @@ export function getTimelineMonths(startDate, endDate, locale = 'it-IT') {
         segments.push({
             id: `${year}-${String(month).padStart(2, '0')}`,
             label,
-            displayLabel: month === 1 ? `${label} ${year}` : label,
+            displayLabel: month === 1 ? `${label} ${String(year).slice(-2)}` : label,
+            compactLabel: month === 1 ? `${label[0]} ${String(year).slice(-2)}` : label,
             fullLabel: longFormatter.format(cursor),
             year,
             month,

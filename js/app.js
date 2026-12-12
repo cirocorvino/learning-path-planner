@@ -30,11 +30,17 @@ import {
     buildWeeklyActualWorkPresentation,
     formatElapsedSeconds,
     releaseComparisonChange,
-    releaseComparisonSection
+    releaseComparisonSection,
+    topicIssueLinks,
+    workPackageIssueLinks
 } from './release-presentation.js';
 import { plannerStore } from './store.js';
 
 const elements = Object.fromEntries([
+    'sectionNav',
+    'sectionNavToggle',
+    'ganttTimeline',
+    'ganttTitle',
     'appTitle',
     'appDescription',
     'demoEyebrow',
@@ -188,6 +194,8 @@ const CONFIDENCE_LABELS = {
 let currentDatabase = null;
 let currentSchedule = null;
 let currentActualWorkLog = null;
+let ganttOrigin = null;
+const ganttButtons = new Map();
 let currentDatabaseConfiguration = null;
 let selectedModuleId = null;
 let selectedActualWeekStart = null;
@@ -257,6 +265,7 @@ function dayLabels(locale) {
 }
 
 function renderStoreState(snapshot) {
+    const switchedDatabase = currentDatabase && currentDatabase.metadata.id !== snapshot.database?.metadata.id;
     currentDatabase = snapshot.database;
     currentDatabaseConfiguration = snapshot.databaseConfiguration;
     if (!currentDatabase) return;
@@ -274,7 +283,13 @@ function renderStoreState(snapshot) {
     renderOverview();
     renderReleaseDashboard();
     renderGantt();
-    renderSelectedWeek();
+    if (ganttOrigin && (switchedDatabase || !ganttButtons.has(ganttOrigin))) {
+        ganttOrigin = null;
+        returnToGantt();
+    } else {
+        renderSelectedWeek();
+    }
+    refreshSectionNavigation();
 }
 
 function releaseStatusBadge(status) {
@@ -779,9 +794,9 @@ function renderReleaseDashboard() {
         if (isPrimaryChain || (!releasePlan.releaseStatus && workPackage.criticalPath)) {
             title.append(createElement('span', { className: 'release-tag', text: 'Percorso critico' }));
         }
-        if (workPackage.issueRefs.length) {
-            title.append(createElement('small', { text: workPackage.issueRefs.join(' · ') }));
-        }
+        const refs = linkList(workPackageIssueLinks(releasePlan, workPackage));
+        if (refs) title.append(refs);
+        else if (workPackage.issueRefs.length) title.append(createElement('small', { text: workPackage.issueRefs.join(' · ') }));
 
         const progress = createElement('progress', {
             attributes: {
@@ -984,17 +999,74 @@ function renderOverview() {
     }
 }
 
-function createGanttTrack(months, totalDays) {
-    const track = createElement('div', {
-        className: 'gantt__track',
-        attributes: { role: 'cell' }
+function linkList(links) {
+    if (!links.length) return null;
+    return createElement('span', { className: 'reference-links' }, links.map(link =>
+        createElement('a', {
+            text: link.label,
+            attributes: { href: link.href, target: '_blank', rel: 'noopener noreferrer' }
+        })
+    ));
+}
+
+function focusDestination(target, options) {
+    if (!target.matches('a, button, summary, [tabindex]')) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+    target.scrollIntoView(options);
+}
+
+function refreshSectionNavigation() {
+    for (const link of elements.sectionNav.querySelectorAll('a[href^="#"]')) {
+        const target = document.getElementById(link.hash.slice(1));
+        link.hidden = !target || Boolean(target.closest('.hidden'));
+    }
+}
+
+function returnToGantt() {
+    const target = ganttButtons.get(ganttOrigin) || elements.ganttTitle;
+    ganttOrigin = null;
+    selectedModuleId = null;
+    selectedActualWeekStart = null;
+    selectedActualActivityId = null;
+    renderSelectedWeek();
+    focusDestination(target, { block: 'center', inline: 'nearest' });
+}
+
+function openGanttWeek(key) {
+    ganttOrigin = key;
+    renderSelectedWeek();
+    const heading = elements.weekDetail.querySelector('h2');
+    if (heading) focusDestination(heading, { block: 'start' });
+}
+
+function weekDetailActions() {
+    const close = createElement('button', {
+        className: 'icon-button',
+        type: 'button',
+        text: '×',
+        attributes: { 'aria-label': 'Chiudi dettaglio' }
     });
-    months.forEach(month => {
+    close.addEventListener('click', returnToGantt);
+    if (!ganttOrigin) return close;
+    const back = createElement('button', { className: 'button button--ghost', type: 'button', text: 'Torna al Gantt' });
+    back.addEventListener('click', returnToGantt);
+    return createElement('div', { className: 'week-detail__actions' }, [back, close]);
+}
+
+function createGanttTrack(months, totalDays, isAxis = false) {
+    const track = createElement('div', {
+        className: isAxis ? 'gantt__track gantt__track--axis' : 'gantt__track',
+        attributes: isAxis ? {} : { role: 'cell' }
+    });
+    if (isAxis) months.forEach(month => {
         const label = createElement('span', {
             className: 'gantt__month-label',
-            text: month.displayLabel,
-            attributes: { 'aria-hidden': 'true' }
-        });
+            title: month.fullLabel,
+            attributes: { role: 'img', 'aria-label': month.fullLabel }
+        }, [
+            createElement('span', { className: 'gantt__month-full', text: month.displayLabel, attributes: { 'aria-hidden': 'true' } }),
+            createElement('span', { className: 'gantt__month-compact', text: month.compactLabel, attributes: { 'aria-hidden': 'true' } })
+        ]);
         label.style.left = `${month.offsetDays / totalDays * 100}%`;
         label.style.width = `${month.durationDays / totalDays * 100}%`;
         track.append(label);
@@ -1031,6 +1103,7 @@ function reconciliationEvidenceBadge(activity) {
 
 function renderGantt() {
     clear(elements.ganttRows);
+    ganttButtons.clear();
     renderReleaseSectionComparison(elements.ganttComparison, currentDatabase.releasePlan, 'gantt');
     const modules = getVisibleGanttModules(currentSchedule);
     const empty = modules.length === 0 && currentSchedule.actualActivities.length === 0;
@@ -1041,6 +1114,8 @@ function renderGantt() {
     const totalDays = Math.max(1, daysBetween(currentSchedule.startDate, currentSchedule.endDate) + 1);
     const locale = currentDatabase.metadata.locale;
     const months = getTimelineMonths(currentSchedule.startDate, currentSchedule.endDate, locale);
+    elements.ganttTable.style.setProperty('--timeline-min', `${Math.max(300, Math.min(880, totalDays * 1.52))}px`);
+    elements.ganttTimeline.replaceChildren(createGanttTrack(months, totalDays, true));
 
     currentSchedule.actualActivities.forEach(activity => {
         const track = createGanttTrack(months, totalDays);
@@ -1057,6 +1132,8 @@ function renderGantt() {
         bar.style.left = `${left}%`;
         bar.style.width = `${Math.max(width, 1.2)}%`;
         bar.style.background = activity.color;
+        const key = `actual:${activity.id}`;
+        ganttButtons.set(key, bar);
         bar.addEventListener('click', () => {
             const week = currentSchedule.actualWeeks.find(item => (
                 activity.startDate >= item.startDate && activity.startDate <= item.endDate
@@ -1064,8 +1141,7 @@ function renderGantt() {
             selectedActualWeekStart = week?.startDate || activity.startDate;
             selectedActualActivityId = activity.id;
             selectedModuleId = null;
-            renderSelectedWeek();
-            elements.weekDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+            openGanttWeek(key);
         });
         track.append(bar);
 
@@ -1165,13 +1241,14 @@ function renderGantt() {
             bar.style.left = `${left}%`;
             bar.style.width = `${Math.max(width, 1.2)}%`;
             bar.style.background = module.color;
+            const key = `module:${module.id}`;
+            ganttButtons.set(key, bar);
             bar.addEventListener('click', () => {
                 selectedModuleId = module.id;
                 selectedActualWeekStart = null;
                 selectedActualActivityId = null;
                 selectedWeekIndex = 0;
-                renderSelectedWeek();
-                elements.weekDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                openGanttWeek(key);
             });
             track.append(bar);
         }
@@ -1213,18 +1290,8 @@ function renderSelectedActualWeek() {
                 text: `${formatDate(week.startDate, locale, { year: true })} — ${formatDate(week.endDate, locale, { year: true })}`
             })
         ]),
-        createElement('button', {
-            className: 'icon-button',
-            type: 'button',
-            text: '×',
-            attributes: { 'aria-label': 'Chiudi dettaglio' }
-        })
+        weekDetailActions()
     ]);
-    heading.querySelector('button').addEventListener('click', () => {
-        selectedActualWeekStart = null;
-        selectedActualActivityId = null;
-        renderSelectedWeek();
-    });
 
     const tabs = createElement('div', {
         className: 'week-tabs',
@@ -1241,6 +1308,7 @@ function renderSelectedActualWeek() {
             selectedActualWeekStart = actualWeek.startDate;
             selectedActualActivityId = null;
             renderSelectedWeek();
+            elements.weekDetail.querySelector('.week-tab[aria-pressed="true"]')?.focus({ preventScroll: true });
         });
         tabs.append(button);
     });
@@ -1251,6 +1319,10 @@ function renderSelectedActualWeek() {
 
 function renderSelectedWeek() {
     clear(elements.weekDetail);
+    if (ganttOrigin && !ganttButtons.has(ganttOrigin)) {
+        returnToGantt();
+        return;
+    }
     if (selectedActualWeekStart) {
         renderSelectedActualWeek();
         return;
@@ -1279,19 +1351,8 @@ function renderSelectedWeek() {
                 text: `${formatDate(agenda.weekStart, locale, { year: true })} — ${formatDate(agenda.weekEnd, locale, { year: true })}`
             })
         ]),
-        createElement('button', {
-            className: 'icon-button',
-            type: 'button',
-            text: '×',
-            attributes: { 'aria-label': 'Chiudi dettaglio' }
-        })
+        weekDetailActions()
     ]);
-    heading.querySelector('button').addEventListener('click', () => {
-        selectedModuleId = null;
-        selectedActualWeekStart = null;
-        selectedActualActivityId = null;
-        renderSelectedWeek();
-    });
 
     const tabs = createElement('div', { className: 'week-tabs', attributes: { 'aria-label': 'Settimane del modulo' } });
     for (let index = 0; index < module.weeks; index += 1) {
@@ -1309,6 +1370,7 @@ function renderSelectedWeek() {
         button.addEventListener('click', () => {
             selectedWeekIndex = index;
             renderSelectedWeek();
+            elements.weekDetail.querySelector('.week-tab[aria-pressed="true"]')?.focus({ preventScroll: true });
         });
         tabs.append(button);
     }
@@ -1347,6 +1409,7 @@ function renderSelectedWeek() {
                     className: 'allocation-pill__hours',
                     text: presentation.plannedHoursText
                 }),
+                linkList(topicIssueLinks(currentDatabase.releasePlan, allocation.topicId)),
                 snapshotDetails
             ]));
         });
@@ -1496,16 +1559,19 @@ function renderWeeklyActualWork(presentation, selectedActivityId = null) {
                         createElement('span', { text: `${interval.roleTask}: ${interval.description}` })
                     ]));
                 });
-                const timeColumn = createElement('div', { className: 'session__time actual-session__time' });
-                group.timingLines.forEach(timingLine => {
-                    timeColumn.append(createElement('span', { text: timingLine }));
-                });
+                const related = group.relatedPullRequests.length
+                    ? createElement('ul', { className: 'actual-session__details-list' }, group.relatedPullRequests.map(row =>
+                        createElement('li', {}, [
+                            linkList([row.link, ...row.issues]),
+                            row.workPackages.length ? createElement('small', { text: `Work package: ${row.workPackages.join(' · ')}` }) : null
+                        ])))
+                    : null;
                 const content = createElement('div', {}, [
                     createElement('div', { className: 'session__title', text: group.activityTitle }),
                     createElement('div', {
                         className: 'session__description',
-                        text: `${group.referenceText} · ${group.elapsedText}`
-                    }),
+                        text: [...(group.links.length ? group.unlinkedReferences : [group.referenceText]), group.elapsedText].join(' · ')
+                    }, [linkList(group.links)]),
                     group.topicText
                         ? createElement('p', { className: 'actual-session__summary', text: group.topicText })
                         : null,
@@ -1514,6 +1580,7 @@ function renderWeeklyActualWork(presentation, selectedActivityId = null) {
                             text: `Cosa è stato fatto · ${group.intervals.length} ${group.intervals.length === 1 ? 'intervallo' : 'intervalli'}`
                         }),
                         createElement('p', { text: group.descriptionText }),
+                        related,
                         intervalDetails,
                         group.workPackagesText
                             ? createElement('small', { text: `Work package: ${group.workPackagesText}` })
@@ -1522,16 +1589,15 @@ function renderWeeklyActualWork(presentation, selectedActivityId = null) {
                 ]);
                 const session = createElement('article', {
                     className: `session actual-session${group.activityId === selectedActivityId ? ' actual-session--selected' : ''}`
-                }, [timeColumn, content]);
+                }, [content]);
                 session.style.setProperty('--session-color', group.activityColor);
                 groups.append(session);
             });
-            const openText = day.openEntryCount
-                ? ` · ${day.openEntryCount} ${day.openEntryCount === 1 ? 'attività in corso' : 'attività in corso'}`
-                : '';
+            const openText = day.openEntryCount ? ` · ${day.openEntryCount} attività in corso` : '';
             days.append(createElement('section', { className: 'weekly-actual-day' }, [
                 createElement('div', { className: 'weekly-actual-day__heading' }, [
                     createElement('h4', { text: day.dayName }),
+                    createElement('span', { className: 'weekly-actual-day__clock', text: day.clockSpan }),
                     createElement('span', {
                         text: `Tempo coperto ${day.dailyUnionText} · somma task ${day.taskElapsedText}${openText}`
                     })
@@ -1981,6 +2047,27 @@ function bindEvents() {
 
     elements.settingsButton.addEventListener('click', openSettingsDialog);
     elements.editPlanButton.addEventListener('click', openPlanDialog);
+    elements.sectionNavToggle.addEventListener('click', () => {
+        const isOpen = elements.sectionNavToggle.getAttribute('aria-expanded') === 'true';
+        elements.sectionNavToggle.setAttribute('aria-expanded', String(!isOpen));
+    });
+    elements.sectionNav.addEventListener('click', event => {
+        const link = event.target.closest('a[href^="#"]');
+        if (!link) return;
+        const target = document.getElementById(link.hash.slice(1));
+        if (!target || target.closest('.hidden')) return;
+        event.preventDefault();
+        elements.sectionNavToggle.setAttribute('aria-expanded', 'false');
+        const summary = target.closest('summary');
+        if (summary) summary.parentElement.open = true;
+        focusDestination(summary || target, { block: 'start' });
+    });
+    elements.sectionNav.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && elements.sectionNavToggle.getAttribute('aria-expanded') === 'true') {
+            elements.sectionNavToggle.setAttribute('aria-expanded', 'false');
+            elements.sectionNavToggle.focus();
+        }
+    });
     elements.settingsForm.addEventListener('submit', applySettings);
     elements.planForm.addEventListener('submit', applyPlan);
 

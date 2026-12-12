@@ -10,7 +10,9 @@ import {
     buildWorkPackageComparisonPresentation,
     buildWeeklyActualWorkPresentation,
     releaseComparisonChange,
-    releaseComparisonSection
+    releaseComparisonSection,
+    topicIssueLinks,
+    workPackageIssueLinks
 } from '../js/release-presentation.js';
 import { readFileSync } from 'node:fs';
 
@@ -324,6 +326,11 @@ test('riassume il consuntivo giornaliero per ruolo e contenuto operativo', () =>
 
 test('presenta nella settimana solo attività attestate, raggruppate per issue e PR', () => {
     const plan = {
+        sourceSnapshot: { repository: 'cirocorvino/BlazorProfAssistant' },
+        issueTrace: {
+            topicIssues: [],
+            pullRequests: [{ number: 198, issueNumbers: [196, 190], workPackageIds: ['lpd'] }]
+        },
         workPackages: [
             { id: 'assessment', title: 'Assessment' },
             { id: 'lpd', title: 'LPD' },
@@ -372,8 +379,8 @@ test('presenta nella settimana solo attività attestate, raggruppate per issue e
                     description: 'Foundation LPD consegnata oltre la mezzanotte.',
                     status: 'complete',
                     references: [
-                        { kind: 'issue', reference: '#196' },
-                        { kind: 'pr', reference: '#198' }
+                        { kind: 'issue', reference: 'Issue #196' },
+                        { kind: 'pr', reference: 'PR #198/#199' }
                     ],
                     timing: {
                         kind: 'clock_interval',
@@ -479,11 +486,16 @@ test('presenta nella settimana solo attività attestate, raggruppate per issue e
     assert.deepEqual(presentation.days.map(day => day.date), ['2026-08-20', '2026-08-21']);
     assert.deepEqual(
         presentation.days[0].groups.map(group => group.referenceText),
-        ['Issue #195 · PR #197', 'Issue #196 · PR #198']
+        ['Issue #195 · PR #197', 'Issue #196 · PR #198/#199']
     );
     assert.equal(presentation.days[0].groups[1].elapsedText, '1 h 8 min 57 s');
     assert.equal(presentation.days[0].groups[1].activityTitle, 'Attività aggiunta - Fondazioni prompt-as-code');
-    assert.equal(presentation.days[0].groups[1].timingLines[0], '22:51–24:00');
+    assert.equal(presentation.days[0].clockSpan, 'Fascia attestata 22:50–24:00');
+    assert.equal(presentation.days[1].clockSpan, 'Fascia attestata 00:00–00:11');
+    assert.deepEqual(presentation.days[0].groups[1].links.map(x => x.label), ['Issue #196', 'PR #198', 'PR #199']);
+    assert.deepEqual(presentation.days[0].groups[1].relatedPullRequests.map(x => [
+        x.link.number, x.issues.map(i => i.number), x.workPackages
+    ]), [[198, [196, 190], ['LPD']]]);
     assert.match(presentation.days[0].groups[1].intervals[0].timingText, /24:00:00.*quota del giorno/);
     assert.equal(presentation.days[1].groups[0].elapsedText, '11 min 29 s');
     assert.match(presentation.days[1].groups[0].intervals[0].timingText, /^00:00:00/);
@@ -505,6 +517,27 @@ test('presenta nella settimana solo attività attestate, raggruppate per issue e
     assert.equal(future.displayMode, 'forecast');
     assert.deepEqual(future.days, []);
     assert.match(future.emptyText, /non diventano appuntamenti inventati/i);
+
+    const log = structuredClone(plan);
+    delete log.scheduleReconciliation;
+    log.actualWorkLog.entries = log.actualWorkLog.entries.filter(entry => entry.id === 'security-unplaced');
+    const unplaced = buildWeeklyActualWorkPresentation(log, '2026-08-21', '2026-08-21');
+    assert.equal(unplaced.days[0].clockSpan, 'Fascia non attestata');
+    assert.equal(unplaced.days[0].dailyUnionText, '0 s');
+});
+
+test('mostra solo issue esplicite del topic e non crea URL per repository non validi', () => {
+    const plan = {
+        sourceSnapshot: { repository: 'owner/repo' },
+        issueTrace: { topicIssues: [{ topicId: 'specific', issueNumbers: [7, 9] }] }
+    };
+    const wp = { issueRefs: ['BL-032 / issue #184', 'Issue #264 / PR #266', 'PR #171/#172'] };
+    assert.deepEqual(workPackageIssueLinks(plan, wp).map(link => link.number), [184, 264]);
+    assert.deepEqual(topicIssueLinks(plan, 'specific').map(link => link.href),
+        ['https://github.com/owner/repo/issues/7', 'https://github.com/owner/repo/issues/9']);
+    assert.deepEqual(topicIssueLinks(plan, 'other'), []);
+    plan.sourceSnapshot.repository = 'other.example/user/repo';
+    assert.deepEqual(topicIssueLinks(plan, 'specific'), []);
 });
 
 test('espone il badge di verifica solo per attività concluse con evidenze finali', () => {

@@ -7,9 +7,9 @@
         const PLAN_KIND = 'learning-plan';
         const SCHEMA_VERSION = 2;
         const RELEASE_DATABASE_SCHEMA_VERSION = 3;
-        const RELEASE_PLAN_SCHEMA_VERSION = 6;
+        const RELEASE_PLAN_SCHEMA_VERSION = 7;
 
-        const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, RELEASE_PLAN_SCHEMA_VERSION];
+        const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, RELEASE_PLAN_SCHEMA_VERSION];
         const RELEASE_SCHEDULE_MODES = ['clock_slots', 'abstract_weekly_capacity'];
         const RELEASE_EFFORT_UNITS = ['clock_minutes', 'agentic_equivalent_minutes'];
         const RELEASE_COMPARISON_STATUSES = ['changed', 'unchanged', 'not_comparable'];
@@ -1511,6 +1511,35 @@
             };
         }
 
+        function normalizeIssueTrace(input, topicIds, workPackageIds) {
+            const path = 'releasePlan.issueTrace';
+            const source = requireObject(input, path);
+            const numbers = (values, at) => [...new Set(requireArray(values, at).map((value, index) => {
+                if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${at}[${index}] deve essere un numero GitHub positivo.`);
+                return value;
+            }))];
+            const topicIssues = requireArray(source.topicIssues, `${path}.topicIssues`).map((row, index) => {
+                const at = `${path}.topicIssues[${index}]`;
+                requireObject(row, at);
+                const topicId = validId(row.topicId, `${at}.topicId`);
+                if (!topicIds.has(topicId)) throw new Error(`${at}: argomento sconosciuto ${topicId}.`);
+                return { topicId, issueNumbers: numbers(row.issueNumbers, `${at}.issueNumbers`) };
+            });
+            uniqueIds(topicIssues.map(row => ({ id: row.topicId })), `${path}.topicIssues`);
+            const pullRequests = requireArray(source.pullRequests, `${path}.pullRequests`).map((row, index) => {
+                const at = `${path}.pullRequests[${index}]`;
+                requireObject(row, at);
+                const [number] = numbers([row.number], at);
+                const linked = [...new Set(requireArray(row.workPackageIds, `${at}.workPackageIds`))];
+                for (const id of linked) {
+                    if (!workPackageIds.has(id)) throw new Error(`${at}: work package sconosciuto ${id}.`);
+                }
+                return { number, issueNumbers: numbers(row.issueNumbers, `${at}.issueNumbers`), workPackageIds: linked };
+            });
+            uniqueIds(pullRequests.map(row => ({ id: row.number })), `${path}.pullRequests`);
+            return { topicIssues, pullRequests };
+        }
+
         function normalizeReleasePlan(input, topicIds, moduleIds) {
             const source = requireObject(input, 'releasePlan');
             const releasePlanSchemaVersion = Number(source.schemaVersion);
@@ -1778,6 +1807,9 @@
                 return normalized;
             });
             uniqueIds(workPackages, 'releasePlan.workPackages');
+            const issueTrace = releasePlanSchemaVersion >= 7
+                ? normalizeIssueTrace(source.issueTrace, topicIds, new Set(workPackages.map(wp => wp.id)))
+                : null;
             const workPackageIds = new Set(workPackages.map(workPackage => workPackage.id));
             workPackages.forEach((workPackage, index) => {
                 workPackage.dependencies.forEach(dependency => {
@@ -2115,6 +2147,7 @@
                 schemaVersion: releasePlanSchemaVersion,
                 sourceSnapshot,
                 ...(hasSnapshotComparison ? { latestComparison } : {}),
+                ...(issueTrace ? { issueTrace } : {}),
                 methodology,
                 capacity,
                 scopes,
@@ -2473,7 +2506,8 @@
                 segments.push({
                     id: `${year}-${String(month).padStart(2, '0')}`,
                     label,
-                    displayLabel: month === 1 ? `${label} ${year}` : label,
+                    displayLabel: month === 1 ? `${label} ${String(year).slice(-2)}` : label,
+                    compactLabel: month === 1 ? `${label[0]} ${String(year).slice(-2)}` : label,
                     fullLabel: longFormatter.format(cursor),
                     year,
                     month,
@@ -3043,23 +3077,6 @@
             return `${startText}–${endText} · ${formatElapsedSeconds(elapsedSeconds)}${isSplit ? ' · quota del giorno' : ''}`;
         }
 
-        function dayClockText(entry, dayDate, locale) {
-            const timing = entry.timing;
-            if (timing.kind === 'unplaced_duration') return 'Durata non collocata';
-            if (timing.kind === 'open_interval') {
-                return `Dalle ${formatClockMinute(timing.startAt, locale, timing.timeZone)} · in corso`;
-            }
-            const startDate = timing.startAt.slice(0, 10);
-            const endDate = timing.endAt.slice(0, 10);
-            const startText = dayDate === startDate
-                ? formatClockMinute(timing.startAt, locale, timing.timeZone)
-                : '00:00';
-            const endText = dayDate === endDate
-                ? formatClockMinute(timing.endAt, locale, timing.timeZone)
-                : '24:00';
-            return `${startText}–${endText}`;
-        }
-
         function dayClockBounds(entry, dayDate, locale) {
             const timing = entry.timing;
             if (timing.kind === 'unplaced_duration') return { startText: '', endText: '' };
@@ -3115,11 +3132,10 @@
                 dayElapsedSeconds,
                 dayElapsedText: formatElapsedSeconds(dayElapsedSeconds),
                 dayTimingText: dayTimingText(entry, dayDate, dayElapsedSeconds, locale),
-                dayClockText: dayClockText(entry, dayDate, locale),
                 dayClockStartText: clockBounds.startText,
                 dayClockEndText: clockBounds.endText,
                 references: entry.references.map(reference => ({ ...reference })),
-                referencesText: entry.references.map(reference => `${reference.kind.toUpperCase()} ${reference.reference}`).join(' · '),
+                referencesText: entry.references.map(referenceLabel).join(' · '),
                 workPackagesText: entry.workPackageIds
                     .map(workPackageId => workPackageById.get(workPackageId)?.title || workPackageId)
                     .join(' · '),
@@ -3295,12 +3311,47 @@
         }
 
         function referenceLabel(reference) {
-            const kind = reference.kind === 'pr'
-                ? 'PR'
-                : reference.kind === 'issue'
-                    ? 'Issue'
-                    : reference.kind.toUpperCase();
-            return `${kind} ${reference.reference}`;
+            if (reference.kind === 'task') return `TASK ${reference.reference}`;
+            const label = reference.kind === 'pr' ? 'PR' : 'Issue';
+            const value = reference.reference.replace(/^(?:(?:issues?|pr)\s+)+/i, '');
+            return `${label} ${value}`;
+        }
+
+        function githubReference(repository, kind, number) {
+            if (!/^[a-z\d][a-z\d-]*\/[a-z\d][a-z\d_.-]*$/i.test(repository ?? '') ||
+                !Number.isSafeInteger(number) || number <= 0) return null;
+            return {
+                label: `${kind === 'pr' ? 'PR' : 'Issue'} #${number}`,
+                href: `https://github.com/${repository}/${kind === 'pr' ? 'pull' : 'issues'}/${number}`,
+                repository, kind, number
+            };
+        }
+
+        function referenceLinks(releasePlan, reference) {
+            const repository = releasePlan?.sourceSnapshot?.repository;
+            const value = reference.reference.replace(/^(?:(?:issues?|pr)\s+)+/i, '').trim();
+            const external = /^learning-path-planner#([1-9]\d*)$/i.exec(value);
+            if (external && reference.kind === 'pr' && /^cirocorvino\/BlazorProfAssistant$/i.test(repository ?? '')) {
+                const link = githubReference('cirocorvino/learning-path-planner', 'pr', Number(external[1]));
+                return link ? [{ ...link, label: `Planner ${link.label}` }] : [];
+            }
+            if (!/^#\d+(?:\s*\/\s*#\d+)*$/.test(value)) return [];
+            return [...value.matchAll(/#(\d+)/g)]
+                .map(match => githubReference(repository, reference.kind, Number(match[1]))).filter(Boolean);
+        }
+
+        function topicIssueLinks(releasePlan, topicId) {
+            const numbers = releasePlan?.issueTrace?.topicIssues.find(row => row.topicId === topicId)?.issueNumbers ?? [];
+            return numbers.map(number => githubReference(releasePlan.sourceSnapshot.repository, 'issue', number)).filter(Boolean);
+        }
+
+        function workPackageIssueLinks(releasePlan, workPackage) {
+            const numbers = new Set(workPackage.issueRefs.flatMap(value => {
+                const group = /^(#\d+(?:\/#\d+)*)$/.exec(value)?.[1]
+                    || /\b(?:issues?|programma)\s+(#\d+(?:\s*\/\s*#\d+)*)/i.exec(value)?.[1];
+                return group ? [...group.matchAll(/#(\d+)/g)].map(match => Number(match[1])) : [];
+            }));
+            return [...numbers].map(number => githubReference(releasePlan.sourceSnapshot.repository, 'issue', number)).filter(Boolean);
         }
 
         function uniqueText(values) {
@@ -3354,8 +3405,11 @@
             });
         }
 
-        function groupWeeklyEntries(entries, activityByEntryId) {
+        function groupWeeklyEntries(entries, activityByEntryId, releasePlan) {
             const groups = new Map();
+            const repository = releasePlan.sourceSnapshot?.repository;
+            const relations = new Map(releasePlan.issueTrace?.pullRequests.map(row => [row.number, row]) ?? []);
+            const wpTitles = new Map(releasePlan.workPackages.map(wp => [wp.id, wp.title]));
             entries.forEach(entry => {
                 const activity = activityByEntryId.get(entry.id) || null;
                 const deliveryReferences = entry.references.filter(reference => ['issue', 'pr'].includes(reference.kind));
@@ -3364,6 +3418,17 @@
                     : `task:${entry.roleTask}`;
                 const key = `${activity?.id || 'unclassified'}|${referenceKey}`;
                 if (!groups.has(key)) {
+                    const references = deliveryReferences.map(reference => ({ reference, links: referenceLinks(releasePlan, reference) }));
+                    const links = [...new Map(references.flatMap(item => item.links).map(link => [link.href, link])).values()];
+                    const relatedPullRequests = links.flatMap(link => {
+                        if (link.kind !== 'pr' || link.repository !== repository) return [];
+                        const row = relations.get(link.number);
+                        return row ? [{
+                            link,
+                            issues: row.issueNumbers.map(number => githubReference(repository, 'issue', number)).filter(Boolean),
+                            workPackages: row.workPackageIds.map(id => wpTitles.get(id)).filter(Boolean)
+                        }] : [];
+                    });
                     groups.set(key, {
                         key,
                         activityId: activity?.id || '',
@@ -3373,6 +3438,9 @@
                         referenceText: deliveryReferences.length
                             ? deliveryReferences.map(referenceLabel).join(' · ')
                             : entry.roleTask,
+                        links,
+                        unlinkedReferences: references.filter(item => !item.links.length).map(item => referenceLabel(item.reference)),
+                        relatedPullRequests,
                         topics: [],
                         descriptions: [],
                         roles: [],
@@ -3394,7 +3462,6 @@
                     id: entry.id,
                     roleTask: entry.roleTask,
                     timingText: entry.dayTimingText,
-                    clockText: entry.dayClockText,
                     description: entry.description,
                     status: entry.status
                 });
@@ -3406,9 +3473,20 @@
                 descriptionText: uniqueText(group.descriptions).join(' '),
                 rolesText: uniqueText(group.roles).join(' · '),
                 workPackagesText: uniqueText(group.workPackages).join(' · '),
-                elapsedText: formatElapsedSeconds(group.elapsedSeconds),
-                timingLines: uniqueText(group.intervals.map(interval => interval.clockText))
+                elapsedText: formatElapsedSeconds(group.elapsedSeconds)
             })).sort((left, right) => left.firstTimingKey.localeCompare(right.firstTimingKey));
+        }
+
+        function attestedDaySpan(entries) {
+            const closed = entries.filter(entry => entry.timingKind === 'clock_interval');
+            const first = bounds => bounds.reduce((result, value) => !result || value < result ? value : result, '');
+            if (closed.length) {
+                const start = first(closed.map(entry => entry.dayClockStartText));
+                const end = closed.reduce((result, entry) => entry.dayClockEndText > result ? entry.dayClockEndText : result, '');
+                return `Fascia attestata ${start}–${end}`;
+            }
+            const open = first(entries.filter(entry => entry.timingKind === 'open_interval').map(entry => entry.dayClockStartText));
+            return open ? `Avvio attestato ${open} · in corso` : 'Fascia non attestata';
         }
 
         function buildWeeklyActualWorkPresentation(
@@ -3432,7 +3510,8 @@
                 .map(day => ({
                     ...day,
                     dayName: formatDayName(parseIsoDate(day.date), locale),
-                    groups: groupWeeklyEntries(day.entries, activityByEntryId)
+                    clockSpan: attestedDaySpan(day.entries),
+                    groups: groupWeeklyEntries(day.entries, activityByEntryId, releasePlan)
                 }));
             const taskElapsedSeconds = days.reduce(
                 (total, day) => total + day.entries.reduce((dayTotal, entry) => dayTotal + entry.dayElapsedSeconds, 0),
@@ -3541,7 +3620,7 @@
             };
         }
 
-        return { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection };
+        return { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks };
     })();
 
     const configurationApi = (() => {
@@ -4282,11 +4361,15 @@
     (() => {
         const { CATEGORY_ROLES, DAY_KEYS, MODULE_MODES, TOPIC_KINDS, calculateReleaseScopeMetrics, createId, databaseHasContent, releaseScopeInversionContributors, summarizeScopeGateReadiness } = modelApi;
         const { buildPlanSchedule, daysBetween, formatDate, formatDayName, formatDuration, getModuleWeekAllocations, getTimelineMonths, getVisibleGanttModules, getWeekAgenda } = plannerApi;
-        const { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection } = releasePresentationApi;
+        const { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks } = releasePresentationApi;
         const { normalizeDatabasePath } = configurationApi;
         const { plannerStore } = storeApi;
 
         const elements = Object.fromEntries([
+            'sectionNav',
+            'sectionNavToggle',
+            'ganttTimeline',
+            'ganttTitle',
             'appTitle',
             'appDescription',
             'demoEyebrow',
@@ -4440,6 +4523,8 @@
         let currentDatabase = null;
         let currentSchedule = null;
         let currentActualWorkLog = null;
+        let ganttOrigin = null;
+        const ganttButtons = new Map();
         let currentDatabaseConfiguration = null;
         let selectedModuleId = null;
         let selectedActualWeekStart = null;
@@ -4509,6 +4594,7 @@
         }
 
         function renderStoreState(snapshot) {
+            const switchedDatabase = currentDatabase && currentDatabase.metadata.id !== snapshot.database?.metadata.id;
             currentDatabase = snapshot.database;
             currentDatabaseConfiguration = snapshot.databaseConfiguration;
             if (!currentDatabase) return;
@@ -4526,7 +4612,13 @@
             renderOverview();
             renderReleaseDashboard();
             renderGantt();
-            renderSelectedWeek();
+            if (ganttOrigin && (switchedDatabase || !ganttButtons.has(ganttOrigin))) {
+                ganttOrigin = null;
+                returnToGantt();
+            } else {
+                renderSelectedWeek();
+            }
+            refreshSectionNavigation();
         }
 
         function releaseStatusBadge(status) {
@@ -5031,9 +5123,9 @@
                 if (isPrimaryChain || (!releasePlan.releaseStatus && workPackage.criticalPath)) {
                     title.append(createElement('span', { className: 'release-tag', text: 'Percorso critico' }));
                 }
-                if (workPackage.issueRefs.length) {
-                    title.append(createElement('small', { text: workPackage.issueRefs.join(' · ') }));
-                }
+                const refs = linkList(workPackageIssueLinks(releasePlan, workPackage));
+                if (refs) title.append(refs);
+                else if (workPackage.issueRefs.length) title.append(createElement('small', { text: workPackage.issueRefs.join(' · ') }));
 
                 const progress = createElement('progress', {
                     attributes: {
@@ -5236,17 +5328,74 @@
             }
         }
 
-        function createGanttTrack(months, totalDays) {
-            const track = createElement('div', {
-                className: 'gantt__track',
-                attributes: { role: 'cell' }
+        function linkList(links) {
+            if (!links.length) return null;
+            return createElement('span', { className: 'reference-links' }, links.map(link =>
+                createElement('a', {
+                    text: link.label,
+                    attributes: { href: link.href, target: '_blank', rel: 'noopener noreferrer' }
+                })
+            ));
+        }
+
+        function focusDestination(target, options) {
+            if (!target.matches('a, button, summary, [tabindex]')) target.tabIndex = -1;
+            target.focus({ preventScroll: true });
+            target.scrollIntoView(options);
+        }
+
+        function refreshSectionNavigation() {
+            for (const link of elements.sectionNav.querySelectorAll('a[href^="#"]')) {
+                const target = document.getElementById(link.hash.slice(1));
+                link.hidden = !target || Boolean(target.closest('.hidden'));
+            }
+        }
+
+        function returnToGantt() {
+            const target = ganttButtons.get(ganttOrigin) || elements.ganttTitle;
+            ganttOrigin = null;
+            selectedModuleId = null;
+            selectedActualWeekStart = null;
+            selectedActualActivityId = null;
+            renderSelectedWeek();
+            focusDestination(target, { block: 'center', inline: 'nearest' });
+        }
+
+        function openGanttWeek(key) {
+            ganttOrigin = key;
+            renderSelectedWeek();
+            const heading = elements.weekDetail.querySelector('h2');
+            if (heading) focusDestination(heading, { block: 'start' });
+        }
+
+        function weekDetailActions() {
+            const close = createElement('button', {
+                className: 'icon-button',
+                type: 'button',
+                text: '×',
+                attributes: { 'aria-label': 'Chiudi dettaglio' }
             });
-            months.forEach(month => {
+            close.addEventListener('click', returnToGantt);
+            if (!ganttOrigin) return close;
+            const back = createElement('button', { className: 'button button--ghost', type: 'button', text: 'Torna al Gantt' });
+            back.addEventListener('click', returnToGantt);
+            return createElement('div', { className: 'week-detail__actions' }, [back, close]);
+        }
+
+        function createGanttTrack(months, totalDays, isAxis = false) {
+            const track = createElement('div', {
+                className: isAxis ? 'gantt__track gantt__track--axis' : 'gantt__track',
+                attributes: isAxis ? {} : { role: 'cell' }
+            });
+            if (isAxis) months.forEach(month => {
                 const label = createElement('span', {
                     className: 'gantt__month-label',
-                    text: month.displayLabel,
-                    attributes: { 'aria-hidden': 'true' }
-                });
+                    title: month.fullLabel,
+                    attributes: { role: 'img', 'aria-label': month.fullLabel }
+                }, [
+                    createElement('span', { className: 'gantt__month-full', text: month.displayLabel, attributes: { 'aria-hidden': 'true' } }),
+                    createElement('span', { className: 'gantt__month-compact', text: month.compactLabel, attributes: { 'aria-hidden': 'true' } })
+                ]);
                 label.style.left = `${month.offsetDays / totalDays * 100}%`;
                 label.style.width = `${month.durationDays / totalDays * 100}%`;
                 track.append(label);
@@ -5283,6 +5432,7 @@
 
         function renderGantt() {
             clear(elements.ganttRows);
+            ganttButtons.clear();
             renderReleaseSectionComparison(elements.ganttComparison, currentDatabase.releasePlan, 'gantt');
             const modules = getVisibleGanttModules(currentSchedule);
             const empty = modules.length === 0 && currentSchedule.actualActivities.length === 0;
@@ -5293,6 +5443,8 @@
             const totalDays = Math.max(1, daysBetween(currentSchedule.startDate, currentSchedule.endDate) + 1);
             const locale = currentDatabase.metadata.locale;
             const months = getTimelineMonths(currentSchedule.startDate, currentSchedule.endDate, locale);
+            elements.ganttTable.style.setProperty('--timeline-min', `${Math.max(300, Math.min(880, totalDays * 1.52))}px`);
+            elements.ganttTimeline.replaceChildren(createGanttTrack(months, totalDays, true));
 
             currentSchedule.actualActivities.forEach(activity => {
                 const track = createGanttTrack(months, totalDays);
@@ -5309,6 +5461,8 @@
                 bar.style.left = `${left}%`;
                 bar.style.width = `${Math.max(width, 1.2)}%`;
                 bar.style.background = activity.color;
+                const key = `actual:${activity.id}`;
+                ganttButtons.set(key, bar);
                 bar.addEventListener('click', () => {
                     const week = currentSchedule.actualWeeks.find(item => (
                         activity.startDate >= item.startDate && activity.startDate <= item.endDate
@@ -5316,8 +5470,7 @@
                     selectedActualWeekStart = week?.startDate || activity.startDate;
                     selectedActualActivityId = activity.id;
                     selectedModuleId = null;
-                    renderSelectedWeek();
-                    elements.weekDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    openGanttWeek(key);
                 });
                 track.append(bar);
 
@@ -5417,13 +5570,14 @@
                     bar.style.left = `${left}%`;
                     bar.style.width = `${Math.max(width, 1.2)}%`;
                     bar.style.background = module.color;
+                    const key = `module:${module.id}`;
+                    ganttButtons.set(key, bar);
                     bar.addEventListener('click', () => {
                         selectedModuleId = module.id;
                         selectedActualWeekStart = null;
                         selectedActualActivityId = null;
                         selectedWeekIndex = 0;
-                        renderSelectedWeek();
-                        elements.weekDetail.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                        openGanttWeek(key);
                     });
                     track.append(bar);
                 }
@@ -5465,18 +5619,8 @@
                         text: `${formatDate(week.startDate, locale, { year: true })} — ${formatDate(week.endDate, locale, { year: true })}`
                     })
                 ]),
-                createElement('button', {
-                    className: 'icon-button',
-                    type: 'button',
-                    text: '×',
-                    attributes: { 'aria-label': 'Chiudi dettaglio' }
-                })
+                weekDetailActions()
             ]);
-            heading.querySelector('button').addEventListener('click', () => {
-                selectedActualWeekStart = null;
-                selectedActualActivityId = null;
-                renderSelectedWeek();
-            });
 
             const tabs = createElement('div', {
                 className: 'week-tabs',
@@ -5493,6 +5637,7 @@
                     selectedActualWeekStart = actualWeek.startDate;
                     selectedActualActivityId = null;
                     renderSelectedWeek();
+                    elements.weekDetail.querySelector('.week-tab[aria-pressed="true"]')?.focus({ preventScroll: true });
                 });
                 tabs.append(button);
             });
@@ -5503,6 +5648,10 @@
 
         function renderSelectedWeek() {
             clear(elements.weekDetail);
+            if (ganttOrigin && !ganttButtons.has(ganttOrigin)) {
+                returnToGantt();
+                return;
+            }
             if (selectedActualWeekStart) {
                 renderSelectedActualWeek();
                 return;
@@ -5531,19 +5680,8 @@
                         text: `${formatDate(agenda.weekStart, locale, { year: true })} — ${formatDate(agenda.weekEnd, locale, { year: true })}`
                     })
                 ]),
-                createElement('button', {
-                    className: 'icon-button',
-                    type: 'button',
-                    text: '×',
-                    attributes: { 'aria-label': 'Chiudi dettaglio' }
-                })
+                weekDetailActions()
             ]);
-            heading.querySelector('button').addEventListener('click', () => {
-                selectedModuleId = null;
-                selectedActualWeekStart = null;
-                selectedActualActivityId = null;
-                renderSelectedWeek();
-            });
 
             const tabs = createElement('div', { className: 'week-tabs', attributes: { 'aria-label': 'Settimane del modulo' } });
             for (let index = 0; index < module.weeks; index += 1) {
@@ -5561,6 +5699,7 @@
                 button.addEventListener('click', () => {
                     selectedWeekIndex = index;
                     renderSelectedWeek();
+                    elements.weekDetail.querySelector('.week-tab[aria-pressed="true"]')?.focus({ preventScroll: true });
                 });
                 tabs.append(button);
             }
@@ -5599,6 +5738,7 @@
                             className: 'allocation-pill__hours',
                             text: presentation.plannedHoursText
                         }),
+                        linkList(topicIssueLinks(currentDatabase.releasePlan, allocation.topicId)),
                         snapshotDetails
                     ]));
                 });
@@ -5748,16 +5888,19 @@
                                 createElement('span', { text: `${interval.roleTask}: ${interval.description}` })
                             ]));
                         });
-                        const timeColumn = createElement('div', { className: 'session__time actual-session__time' });
-                        group.timingLines.forEach(timingLine => {
-                            timeColumn.append(createElement('span', { text: timingLine }));
-                        });
+                        const related = group.relatedPullRequests.length
+                            ? createElement('ul', { className: 'actual-session__details-list' }, group.relatedPullRequests.map(row =>
+                                createElement('li', {}, [
+                                    linkList([row.link, ...row.issues]),
+                                    row.workPackages.length ? createElement('small', { text: `Work package: ${row.workPackages.join(' · ')}` }) : null
+                                ])))
+                            : null;
                         const content = createElement('div', {}, [
                             createElement('div', { className: 'session__title', text: group.activityTitle }),
                             createElement('div', {
                                 className: 'session__description',
-                                text: `${group.referenceText} · ${group.elapsedText}`
-                            }),
+                                text: [...(group.links.length ? group.unlinkedReferences : [group.referenceText]), group.elapsedText].join(' · ')
+                            }, [linkList(group.links)]),
                             group.topicText
                                 ? createElement('p', { className: 'actual-session__summary', text: group.topicText })
                                 : null,
@@ -5766,6 +5909,7 @@
                                     text: `Cosa è stato fatto · ${group.intervals.length} ${group.intervals.length === 1 ? 'intervallo' : 'intervalli'}`
                                 }),
                                 createElement('p', { text: group.descriptionText }),
+                                related,
                                 intervalDetails,
                                 group.workPackagesText
                                     ? createElement('small', { text: `Work package: ${group.workPackagesText}` })
@@ -5774,16 +5918,15 @@
                         ]);
                         const session = createElement('article', {
                             className: `session actual-session${group.activityId === selectedActivityId ? ' actual-session--selected' : ''}`
-                        }, [timeColumn, content]);
+                        }, [content]);
                         session.style.setProperty('--session-color', group.activityColor);
                         groups.append(session);
                     });
-                    const openText = day.openEntryCount
-                        ? ` · ${day.openEntryCount} ${day.openEntryCount === 1 ? 'attività in corso' : 'attività in corso'}`
-                        : '';
+                    const openText = day.openEntryCount ? ` · ${day.openEntryCount} attività in corso` : '';
                     days.append(createElement('section', { className: 'weekly-actual-day' }, [
                         createElement('div', { className: 'weekly-actual-day__heading' }, [
                             createElement('h4', { text: day.dayName }),
+                            createElement('span', { className: 'weekly-actual-day__clock', text: day.clockSpan }),
                             createElement('span', {
                                 text: `Tempo coperto ${day.dailyUnionText} · somma task ${day.taskElapsedText}${openText}`
                             })
@@ -6233,6 +6376,27 @@
 
             elements.settingsButton.addEventListener('click', openSettingsDialog);
             elements.editPlanButton.addEventListener('click', openPlanDialog);
+            elements.sectionNavToggle.addEventListener('click', () => {
+                const isOpen = elements.sectionNavToggle.getAttribute('aria-expanded') === 'true';
+                elements.sectionNavToggle.setAttribute('aria-expanded', String(!isOpen));
+            });
+            elements.sectionNav.addEventListener('click', event => {
+                const link = event.target.closest('a[href^="#"]');
+                if (!link) return;
+                const target = document.getElementById(link.hash.slice(1));
+                if (!target || target.closest('.hidden')) return;
+                event.preventDefault();
+                elements.sectionNavToggle.setAttribute('aria-expanded', 'false');
+                const summary = target.closest('summary');
+                if (summary) summary.parentElement.open = true;
+                focusDestination(summary || target, { block: 'start' });
+            });
+            elements.sectionNav.addEventListener('keydown', event => {
+                if (event.key === 'Escape' && elements.sectionNavToggle.getAttribute('aria-expanded') === 'true') {
+                    elements.sectionNavToggle.setAttribute('aria-expanded', 'false');
+                    elements.sectionNavToggle.focus();
+                }
+            });
             elements.settingsForm.addEventListener('submit', applySettings);
             elements.planForm.addEventListener('submit', applyPlan);
 

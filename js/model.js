@@ -2,9 +2,9 @@ export const DATABASE_KIND = 'learning-planner-database';
 export const PLAN_KIND = 'learning-plan';
 export const SCHEMA_VERSION = 2;
 export const RELEASE_DATABASE_SCHEMA_VERSION = 3;
-export const RELEASE_PLAN_SCHEMA_VERSION = 6;
+export const RELEASE_PLAN_SCHEMA_VERSION = 7;
 
-const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, RELEASE_PLAN_SCHEMA_VERSION];
+const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, RELEASE_PLAN_SCHEMA_VERSION];
 const RELEASE_SCHEDULE_MODES = ['clock_slots', 'abstract_weekly_capacity'];
 const RELEASE_EFFORT_UNITS = ['clock_minutes', 'agentic_equivalent_minutes'];
 const RELEASE_COMPARISON_STATUSES = ['changed', 'unchanged', 'not_comparable'];
@@ -1506,6 +1506,35 @@ function normalizeSnapshotComparison(input, path) {
     };
 }
 
+function normalizeIssueTrace(input, topicIds, workPackageIds) {
+    const path = 'releasePlan.issueTrace';
+    const source = requireObject(input, path);
+    const numbers = (values, at) => [...new Set(requireArray(values, at).map((value, index) => {
+        if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`${at}[${index}] deve essere un numero GitHub positivo.`);
+        return value;
+    }))];
+    const topicIssues = requireArray(source.topicIssues, `${path}.topicIssues`).map((row, index) => {
+        const at = `${path}.topicIssues[${index}]`;
+        requireObject(row, at);
+        const topicId = validId(row.topicId, `${at}.topicId`);
+        if (!topicIds.has(topicId)) throw new Error(`${at}: argomento sconosciuto ${topicId}.`);
+        return { topicId, issueNumbers: numbers(row.issueNumbers, `${at}.issueNumbers`) };
+    });
+    uniqueIds(topicIssues.map(row => ({ id: row.topicId })), `${path}.topicIssues`);
+    const pullRequests = requireArray(source.pullRequests, `${path}.pullRequests`).map((row, index) => {
+        const at = `${path}.pullRequests[${index}]`;
+        requireObject(row, at);
+        const [number] = numbers([row.number], at);
+        const linked = [...new Set(requireArray(row.workPackageIds, `${at}.workPackageIds`))];
+        for (const id of linked) {
+            if (!workPackageIds.has(id)) throw new Error(`${at}: work package sconosciuto ${id}.`);
+        }
+        return { number, issueNumbers: numbers(row.issueNumbers, `${at}.issueNumbers`), workPackageIds: linked };
+    });
+    uniqueIds(pullRequests.map(row => ({ id: row.number })), `${path}.pullRequests`);
+    return { topicIssues, pullRequests };
+}
+
 function normalizeReleasePlan(input, topicIds, moduleIds) {
     const source = requireObject(input, 'releasePlan');
     const releasePlanSchemaVersion = Number(source.schemaVersion);
@@ -1773,6 +1802,9 @@ function normalizeReleasePlan(input, topicIds, moduleIds) {
         return normalized;
     });
     uniqueIds(workPackages, 'releasePlan.workPackages');
+    const issueTrace = releasePlanSchemaVersion >= 7
+        ? normalizeIssueTrace(source.issueTrace, topicIds, new Set(workPackages.map(wp => wp.id)))
+        : null;
     const workPackageIds = new Set(workPackages.map(workPackage => workPackage.id));
     workPackages.forEach((workPackage, index) => {
         workPackage.dependencies.forEach(dependency => {
@@ -2110,6 +2142,7 @@ function normalizeReleasePlan(input, topicIds, moduleIds) {
         schemaVersion: releasePlanSchemaVersion,
         sourceSnapshot,
         ...(hasSnapshotComparison ? { latestComparison } : {}),
+        ...(issueTrace ? { issueTrace } : {}),
         methodology,
         capacity,
         scopes,

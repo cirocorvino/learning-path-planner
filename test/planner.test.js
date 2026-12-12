@@ -46,7 +46,9 @@ test('suddivide la timeline in segmenti mensili proporzionali', () => {
     assert.deepEqual(months.map(month => month.displayLabel), ['ott', 'nov']);
 
     const newYear = getTimelineMonths('2026-12-30', '2027-01-02', 'it-IT');
-    assert.deepEqual(newYear.map(month => month.displayLabel), ['dic', 'gen 2027']);
+    assert.deepEqual(newYear.map(month => month.displayLabel), ['dic', 'gen 27']);
+    const years = getTimelineMonths('2026-08-17', '2028-02-20').filter(month => month.month === 1);
+    assert.deepEqual(years.map(month => [month.displayLabel, month.compactLabel]), [['gen 27', 'g 27'], ['gen 28', 'g 28']]);
 });
 
 test('costruisce un Gantt sequenziale con una settimana buffer', () => {
