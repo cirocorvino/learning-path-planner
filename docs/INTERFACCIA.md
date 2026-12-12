@@ -146,6 +146,8 @@ Selezionando la barra di un modulo si apre il relativo dettaglio settimanale. Le
 
 **Torna al Gantt** riporta alla barra che ha aperto il dettaglio, anche dopo aver cambiato settimana. Gli argomenti pianificati mostrano le issue collegate quando presenti e il loro stato WP separato dalle ore. Nel consuntivo la fascia del giorno descrive inizio e fine attestati, mentre **Tempo coperto** conta una volta gli intervalli sovrapposti. Gli intervalli e le relazioni verificate PR/issue/WP restano in **Cosa è stato fatto**.
 
+Nei piani di rilascio, **Indietro** e **Avanti** del browser ripercorrono i salti interni fra sezioni, attività, work package, gate, milestone e dettaglio settimanale. Il Planner ripristina la settimana selezionata e il punto di partenza quando ancora disponibili. Cambiare scheda settimanale, consultare la guida o selezionare di nuovo la stessa destinazione non aggiunge una visita. **Torna al Gantt** continua a riportare alla barra esatta. I link GitHub e i database ordinari mantengono il comportamento precedente.
+
 Il dettaglio mostra una scheda per ciascuna settimana del modulo. In alto sono riepilogati gli argomenti e i minuti assegnati; sotto appare l'agenda dei sette giorni. Nei piani di rilascio le ore pianificate restano separate dallo **stato WP oggi**. Se un topic contribuisce a più WP, il riepilogo espandibile li elenca tutti con percentuale e data dello snapshot.
 
 Con `abstract_weekly_capacity` il dettaglio non disegna appuntamenti futuri: mostra le allocazioni macro e rinvia al consuntivo attestato per gli intervalli reali. Gli slot personali eventualmente presenti in un organizer generico non vengono cancellati, ma non sono usati dalla modalità release astratta.
