@@ -2,9 +2,9 @@ export const DATABASE_KIND = 'learning-planner-database';
 export const PLAN_KIND = 'learning-plan';
 export const SCHEMA_VERSION = 2;
 export const RELEASE_DATABASE_SCHEMA_VERSION = 3;
-export const RELEASE_PLAN_SCHEMA_VERSION = 8;
+export const RELEASE_PLAN_SCHEMA_VERSION = 9;
 
-const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, 7, RELEASE_PLAN_SCHEMA_VERSION];
+const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, RELEASE_PLAN_SCHEMA_VERSION];
 const RELEASE_SCHEDULE_MODES = ['clock_slots', 'abstract_weekly_capacity'];
 const RELEASE_EFFORT_UNITS = ['clock_minutes', 'agentic_equivalent_minutes'];
 const RELEASE_COMPARISON_STATUSES = ['changed', 'unchanged', 'not_comparable'];
@@ -904,6 +904,9 @@ function normalizeReleaseStatus(input, path, scopeIds) {
         partialOrDormant: normalizeStringList(source.partialOrDormant, `${path}.partialOrDormant`, 1000),
         nextGateBlockers: normalizeStringList(source.nextGateBlockers, `${path}.nextGateBlockers`, 1000),
         nextStep: requiredString(source.nextStep, `${path}.nextStep`, 1500),
+        ...(Object.hasOwn(source, 'decisionRequired')
+            ? { decisionRequired: requiredString(source.decisionRequired, `${path}.decisionRequired`, 1500) }
+            : {}),
         readiness
     };
 }
@@ -1535,6 +1538,85 @@ function normalizeIssueTrace(input, topicIds, workPackageIds) {
     return { topicIssues, pullRequests };
 }
 
+function normalizeGanttHistory(input, topicIds, reconciliation, actualWorkLog) {
+    const path = 'releasePlan.ganttHistory';
+    const source = requireObject(input, path);
+    if (source.version !== 1) throw new Error(path + ': versione non supportata.');
+    const activities = new Map(reconciliation?.activities.map(a => [a.id, a]));
+    const owners = new Map();
+    const statuses = ['not_executed', 'partial', 'complete', 'suspended', 'cancelled', 'rescheduled', 'unverified', 'deferred'];
+    const chains = requireArray(source.chains, path + '.chains').map((raw, index) => {
+        const at = path + '.chains[' + index + ']';
+        const chain = requireObject(raw, at);
+        const id = validId(chain.id, at + '.id');
+        function ids(key, known, owner) {
+            const values = requireArray(chain[key], at + '.' + key);
+            const seen = new Set();
+            for (const value of values) {
+                if (!known.has(value)) throw new Error(at + '.' + key + ': riferimento sconosciuto.');
+                const token = (known === activities ? 'actual:' : 'topic:') + value;
+                if (seen.has(value) || (owner && owners.has(token))) throw new Error(at + '.' + key + ': duplicato.');
+                seen.add(value);
+                if (owner) owners.set(token, id);
+            }
+            return values.slice();
+        }
+        const activityIds = ids('activityIds', activities, true);
+        if (!activityIds.length || !statuses.includes(chain.outcome)) throw new Error(at + ': periodo o esito mancante.');
+        const owned = ids('topicIds', topicIds, true);
+        const relatedTopicIds = ids('relatedTopicIds', topicIds, false);
+        const relatedActivityIds = ids('relatedActivityIds', activities, false);
+        const periods = requireArray(chain.periods, at + '.periods').map((item, i) => {
+            const activity = activities.get(activityIds[i]);
+            if (!activity || item.activityId !== activity.id || activity.endDate < activity.startDate ||
+                (i && activities.get(activityIds[i - 1]).startDate > activity.startDate)) {
+                throw new Error(at + ': sequenza dei periodi non valida.');
+            }
+            function minutes(key) {
+                const value = item[key];
+                if (value === null) return null;
+                if (!Number.isSafeInteger(value) || value < 0) throw new Error(at + '.' + key + ': minuti non validi.');
+                return value;
+            }
+            const period = { activityId: activity.id, recognizedMinutes: minutes('recognizedMinutes'), remainingMinutes: minutes('remainingMinutes') };
+            if (Object.hasOwn(item, 'completedInPeriod')) {
+                if (item.completedInPeriod !== true || chain.outcome !== 'complete' || period.remainingMinutes > 0) {
+                    throw new Error(at + '.completedInPeriod: chiusura non valida.');
+                }
+                period.completedInPeriod = true;
+            }
+            return period;
+        });
+        if (periods.length !== activityIds.length) throw new Error(at + ': periodi incompleti.');
+        const closure = periods.find(period => period.completedInPeriod);
+        if (closure && periods.some(period => period !== closure && (period.completedInPeriod ||
+            summarizeReconciliationEvidence({ actualWorkLog }, activities.get(period.activityId)).verified))) {
+            throw new Error(at + '.completedInPeriod: più periodi di chiusura.');
+        }
+        return {
+            id, activityIds, topicIds: owned, relatedTopicIds, relatedActivityIds, periods,
+            outcome: chain.outcome, note: requiredString(chain.note, at + '.note', 1200),
+            evidence: requiredString(chain.evidence, at + '.evidence', 1200)
+        };
+    });
+    uniqueIds(chains, path + '.chains');
+    const visited = new Set();
+    const visiting = new Set();
+    const byId = new Map(chains.map(c => [c.id, c]));
+    function visit(id) {
+        if (!id || visited.has(id)) return;
+        if (visiting.has(id)) throw new Error(path + ': ciclo di rimandi.');
+        visiting.add(id);
+        const chain = byId.get(id);
+        chain.relatedActivityIds.forEach(key => visit(owners.get('actual:' + key)));
+        chain.relatedTopicIds.forEach(key => visit(owners.get('topic:' + key)));
+        visiting.delete(id);
+        visited.add(id);
+    }
+    chains.forEach(c => visit(c.id));
+    return { version: 1, chains };
+}
+
 function normalizeReleasePlan(input, topicIds, moduleIds) {
     const source = requireObject(input, 'releasePlan');
     const releasePlanSchemaVersion = Number(source.schemaVersion);
@@ -2151,6 +2233,9 @@ function normalizeReleasePlan(input, topicIds, moduleIds) {
 
     return {
         schemaVersion: releasePlanSchemaVersion,
+        ...(releasePlanSchemaVersion >= 9
+            ? { ganttHistory: normalizeGanttHistory(source.ganttHistory, topicIds, scheduleReconciliation, actualWorkLog) }
+            : {}),
         sourceSnapshot,
         ...(hasSnapshotComparison ? { latestComparison } : {}),
         ...(issueTrace ? { issueTrace } : {}),

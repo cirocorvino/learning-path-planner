@@ -61,6 +61,7 @@ const modules = [
             'getWeekTemplateForStart',
             'getWeekCapacity',
             'buildPlanSchedule',
+            'buildGanttChains',
             'buildReleaseTopicNavigation',
             'getActualWorkWeeks',
             'getReconciledActualActivities',
@@ -151,7 +152,7 @@ const modules = [
         file: 'js/app.js',
         prelude: [
             'const { CATEGORY_ROLES, DAY_KEYS, MODULE_MODES, TOPIC_KINDS, calculateReleaseScopeMetrics, createId, databaseHasContent, releaseScopeInversionContributors, summarizeScopeGateReadiness } = modelApi;',
-            'const { buildPlanSchedule, buildReleaseTopicNavigation, daysBetween, formatDate, formatDayName, formatDuration, getModuleWeekAllocations, getTimelineMonths, getVisibleGanttModules, getWeekAgenda } = plannerApi;',
+            'const { buildPlanSchedule, buildGanttChains, buildReleaseTopicNavigation, daysBetween, formatDate, formatDayName, formatDuration, getModuleWeekAllocations, getTimelineMonths, getVisibleGanttModules, getWeekAgenda } = plannerApi;',
             'const { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks } = releasePresentationApi;',
             'const { normalizeDatabasePath } = configurationApi;',
             'const { releaseGuide, releaseGuideCases } = releaseGuideApi;',

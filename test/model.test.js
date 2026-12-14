@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { PlannerStore } from '../js/store.js';
+import { buildGanttChains, buildPlanSchedule, buildReleaseTopicNavigation, getWeekAgenda } from '../js/planner.js';
 
 import {
     DATABASE_KIND,
@@ -786,6 +788,252 @@ test('mantiene i rimandi gate e milestone v8 e respinge WP ignoti o duplicati', 
     value.releasePlan.gates[0].workPackageIds = ['wp-one'];
     value.releasePlan.milestones[0].workPackageIds = ['unknown'];
     assert.throws(() => normalizeDatabase(value), /milestones.*sconosciuto/);
+});
+
+function historyDatabase() {
+    const db = comparedReleaseDatabase();
+    const p = db.releasePlan;
+    p.schemaVersion = 9;
+    p.issueTrace = { topicIssues: [], pullRequests: [] };
+    p.scheduleReconciliation = reconciledActualWorkReleaseDatabase().releasePlan.scheduleReconciliation;
+    p.ganttHistory = { version: 1, chains: p.scheduleReconciliation.activities.map((a, i) => ({
+        id: 'group-' + i, activityIds: [a.id], topicIds: a.sourceTopicIds, relatedTopicIds: [],
+        relatedActivityIds: [], outcome: i ? 'deferred' : 'partial', note: 'Verifica', evidence: 'Rapporto',
+        periods: [{ activityId: a.id, recognizedMinutes: i ? null : 0, remainingMinutes: null }]
+    })) };
+    return db;
+}
+
+test('v9: Salva e riapri conserva la decisione originale solo se presente', async t => {
+    let download;
+    t.mock.method(URL, 'createObjectURL', blob => {
+        download = blob;
+        return 'blob:download';
+    });
+    const previous = globalThis.document;
+    globalThis.document = { createElement: () => ({ click() {} }) };
+    t.after(() => {
+        if (previous === undefined) delete globalThis.document;
+        else globalThis.document = previous;
+    });
+    for (const withDecision of [true, false]) {
+        const original = normalizeDatabase(historyDatabase()).database;
+        if (withDecision) original.releasePlan.releaseStatus.decisionRequired = 'Confermare le soglie.';
+        const name = 'organizer-data.json';
+        const store = new PlannerStore();
+        await store.loadDatabaseFile({ name, text: async () => JSON.stringify(original) });
+        await store.save();
+        const exported = JSON.parse(await download.text());
+        original.metadata.updatedAt = exported.metadata.updatedAt;
+        assert.deepEqual(exported, original);
+        const reopened = new PlannerStore();
+        await reopened.loadDatabaseFile({ name, text: () => download.text() });
+        assert.deepEqual(reopened.database, original);
+    }
+});
+
+test('v9: catene senza perdita, ore sconosciute distinte da zero, agenda invariata', () => {
+    const input = historyDatabase();
+    input.releasePlan.ganttHistory.chains[1].periods[0].remainingMinutes = 75;
+    const db = normalizeDatabase(input).database;
+    assert.deepEqual(db.releasePlan.ganttHistory, input.releasePlan.ganttHistory);
+    assert.deepEqual(normalizeDatabase(JSON.parse(JSON.stringify(db))).database, db);
+    const schedule = buildPlanSchedule(db);
+    const view = buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule));
+    const deferred = view.rows.find(row => row.id === 'group-1');
+    assert.equal(deferred.bars.filter(bar => bar.topic).length, 0);
+    assert.equal(view.undated, 1);
+    const old = structuredClone(db);
+    old.releasePlan.schemaVersion = 8;
+    delete old.releasePlan.ganttHistory;
+    assert.deepEqual(schedule, buildPlanSchedule(old));
+    assert.equal(buildGanttChains(old, buildPlanSchedule(old)), null);
+});
+
+test('v9: la chiusura del riesame vale solo sulla barra attestata', () => {
+    const input = historyDatabase();
+    const history = input.releasePlan.ganttHistory;
+    const second = history.chains.pop();
+    const chain = history.chains[0];
+    chain.activityIds.push(...second.activityIds);
+    chain.periods.push(...second.periods);
+    chain.outcome = 'complete';
+    function statuses() {
+        const db = normalizeDatabase(input).database;
+        const saved = normalizeDatabase(JSON.parse(JSON.stringify(db))).database;
+        assert.deepEqual(saved.releasePlan.ganttHistory, history);
+        const schedule = buildPlanSchedule(saved);
+        const view = buildGanttChains(saved, schedule, buildReleaseTopicNavigation(saved, schedule));
+        return view.rows.find(row => row.id === chain.id).bars.filter(b => b.activity).map(b => b.status);
+    }
+    assert.deepEqual(statuses(), ['partial', 'in_progress']);
+    chain.periods[1].completedInPeriod = true;
+    assert.deepEqual(statuses(), ['partial', 'complete']);
+    chain.periods[0].completedInPeriod = true;
+    assert.throws(() => normalizeDatabase(input), /completedInPeriod/);
+});
+
+test('v9: una chiusura esplicita richiede true, esito completo e nessun residuo positivo', () => {
+    const input = historyDatabase();
+    const chain = input.releasePlan.ganttHistory.chains[0];
+    const period = chain.periods[0];
+    period.completedInPeriod = true;
+    assert.throws(() => normalizeDatabase(input), /completedInPeriod/);
+    chain.outcome = 'complete';
+    for (const value of [false, null, 0, 1, 'true', {}, []]) {
+        period.completedInPeriod = value;
+        assert.throws(() => normalizeDatabase(input), /completedInPeriod/);
+    }
+    period.completedInPeriod = true;
+    period.remainingMinutes = 1;
+    assert.throws(() => normalizeDatabase(input), /completedInPeriod/);
+});
+
+test('v9: respinge cicli, titolari doppi, ID ignoti, date e minuti impossibili', () => {
+    for (const mutate of [
+        ([a,b]) => { a.relatedActivityIds = b.activityIds; b.relatedActivityIds = a.activityIds; },
+        ([a,b]) => { b.topicIds = a.topicIds; },
+        ([a,b]) => { b.activityIds = a.activityIds; },
+        ([a]) => { a.relatedTopicIds = ['missing']; },
+        ([a]) => { a.relatedActivityIds = ['missing']; },
+        ([a]) => { a.periods[0].remainingMinutes = -1; },
+        ([a]) => { a.periods[0].recognizedMinutes = ''; },
+        ([a]) => { a.outcome = 'maybe'; },
+        (_,p) => { p.scheduleReconciliation.activities[0].endDate = '2026-02-31'; }
+    ]) {
+        const input = historyDatabase();
+        mutate(input.releasePlan.ganttHistory.chains, input.releasePlan);
+        assert.throws(() => normalizeDatabase(input), /ganttHistory|endDate/);
+    }
+});
+
+test('più riprese e due residui: stessa origine, nessuna duplicazione, solo settimane allocate', () => {
+    const input = historyDatabase();
+    const p = input.releasePlan;
+    const [chain, second] = p.ganttHistory.chains;
+    chain.activityIds.push(...second.activityIds);
+    chain.periods.push(...second.periods);
+    p.ganttHistory.chains.pop();
+    const db = normalizeDatabase(input).database;
+    const schedule = buildPlanSchedule(db);
+    const nav = buildReleaseTopicNavigation(db, schedule);
+    const other = [...nav.topics.values()].find(t => t.id !== 'goals' && t.planned);
+    db.releasePlan.ganttHistory.chains[0].topicIds.push(other.id);
+    const view = buildGanttChains(db, schedule, nav);
+    const row = view.rows.find(r => r.id === chain.id);
+    assert.equal(row.bars[1].previous, row.bars[0]);
+    assert.equal(view.replannedCount, 2);
+    for (const bar of row.bars.filter(b => b.topic)) {
+        assert.equal(bar.previous, row.bars[1]);
+        assert.equal(bar.status, 'rescheduled');
+        assert.equal(bar.startDate, getWeekAgenda(db, bar.moduleId, bar.weekIndex, schedule).weekStart);
+    }
+    assert.equal(view.rows.flatMap(r => r.bars).filter(b => b.topic)
+        .reduce((n, b) => n + b.plannedMinutes, 0), schedule.totalMinutes);
+});
+
+test('v9: i rimandi seguono il titolare senza aggiungere minuti o seconde ripianificazioni', () => {
+    const input = historyDatabase();
+    const [owner, source] = input.releasePlan.ganttHistory.chains;
+    source.outcome = 'partial';
+    source.relatedTopicIds = ['goals'];
+    const db = normalizeDatabase(input).database;
+    const schedule = buildPlanSchedule(db);
+    const nav = buildReleaseTopicNavigation(db, schedule);
+    const view = buildGanttChains(db, schedule, nav);
+    const holder = view.rows.find(row => row.id === owner.id);
+    const referrer = view.rows.find(row => row.id === source.id);
+    const target = holder.bars.find(bar => bar.topic?.id === 'goals');
+    assert.equal(referrer.references.length, 1);
+    const [ref] = referrer.references;
+    assert.equal(ref.targetKey, target.key);
+    assert.equal(ref.ownerTitle, holder.title);
+    assert.equal(ref.startDate, target.startDate);
+    assert.equal(ref.endDate, target.endDate);
+    assert.equal(ref.plannedMinutes, undefined);
+    assert.equal(referrer.bars.filter(b => b.topic).length, 0);
+    assert.equal(view.byTopic.get('goals'), target);
+    assert.equal(view.undated, 0);
+    assert.equal(view.replannedCount, 1);
+    assert.equal(view.replannedMinutes, target.plannedMinutes);
+    db.releasePlan.ganttHistory.chains[1].outcome = 'complete';
+    const closed = buildGanttChains(db, schedule, nav).rows.find(row => row.id === source.id);
+    assert.deepEqual(closed.references, []);
+    assert.deepEqual(closed.chain.relatedTopicIds, ['goals']);
+    assert.equal(view.rows.flatMap(row => row.bars).filter(b => b.topic)
+        .reduce((n, b) => n + b.plannedMinutes, 0), schedule.totalMinutes);
+});
+
+test('v9: la settimana indisponibile separa due rimandi allo stesso titolare', () => {
+    const input = historyDatabase();
+    input.releasePlan.ganttHistory.chains[1].relatedTopicIds = ['goals'];
+    Object.assign(input.releasePlan.capacity, { scheduleMode: 'clock_slots', effortUnit: 'clock_minutes' });
+    input.plan.weeklyTargetMinutes = 30;
+    input.settings.calendarExceptions = Array.from({ length: 7 }, (_, i) => ({
+        id: 'blocked-' + i, focusAvailable: false,
+        date: new Date(Date.UTC(2026, 7, 31 + i)).toISOString().slice(0, 10)
+    }));
+    const db = normalizeDatabase(input).database;
+    const schedule = buildPlanSchedule(db);
+    const view = buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule));
+    const refs = view.rows.find(row => row.id === 'group-1').references;
+    assert.deepEqual(refs.map(ref => [ref.targetKey, ref.startDate, ref.endDate]), [
+        ['planned:goals:0', '2026-08-24', '2026-08-30'],
+        ['planned:goals:2', '2026-09-07', '2026-09-13']
+    ]);
+    assert.equal(view.replannedCount, 1);
+    assert.equal(view.replannedMinutes, 60);
+});
+
+test('v9: lo slot di stima non assegna una data all’intervento rinviato', () => {
+    const input = historyDatabase();
+    const [first, second] = input.releasePlan.ganttHistory.chains;
+    first.outcome = 'deferred';
+    second.outcome = 'unverified';
+    const db = normalizeDatabase(input).database;
+    const schedule = buildPlanSchedule(db);
+    const view = buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule));
+    assert.equal(view.rows.find(r => r.id === first.id).bars.find(b => b.topic).status, 'planned');
+    assert.equal(view.undated, 1);
+    assert.equal(view.unverified, 1);
+    assert.equal(view.replannedCount, 0);
+});
+
+test('v9: il rimando privilegia il futuro e poi il periodo storico che contiene il topic', () => {
+    const input = historyDatabase();
+    const p = input.releasePlan;
+    const [chain, other] = p.ganttHistory.chains;
+    chain.activityIds.push(...other.activityIds);
+    chain.periods.push(...other.periods);
+    p.ganttHistory.chains.pop();
+    const [first, second] = p.scheduleReconciliation.activities;
+    first.sourceTopicIds = [];
+    second.sourceTopicIds = ['goals'];
+    const db = normalizeDatabase(input).database;
+    const target = () => {
+        const schedule = buildPlanSchedule(db);
+        return buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule)).byTopic.get('goals');
+    };
+    assert.equal(target().topic.id, 'goals');
+    db.state.progress.goals = { completed: true, completedMinutes: 0 };
+    assert.equal(target().activity.id, second.id);
+});
+
+test('v9: gli ID importati non assorbono storico autonomo o futuro di un altro topic', () => {
+    const input = historyDatabase();
+    const [chain] = input.releasePlan.ganttHistory.chains;
+    input.releasePlan.ganttHistory.chains.pop();
+    const nav = buildReleaseTopicNavigation(input, buildPlanSchedule(input));
+    const other = [...nav.topics.values()].find(t => t.id !== 'goals' && t.planned);
+    for (const id of ['actual:added-planning', 'topic:' + other.id]) {
+        chain.id = id;
+        const db = normalizeDatabase(input).database;
+        const schedule = buildPlanSchedule(db);
+        const { rows } = buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule));
+        assert.equal(new Set(rows.map(r => r.id)).size, rows.length);
+        assert.equal(rows.flatMap(r => r.bars).filter(b => b.activity).length, 2);
+        assert.ok(rows.some(r => !r.chain && r.bars.some(b => b.topic?.id === other.id)));
+    }
 });
 
 test('rifiuta confronti v6 incoerenti o ambigui', () => {
