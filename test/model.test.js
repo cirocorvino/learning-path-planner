@@ -805,13 +805,19 @@ function historyDatabase() {
 
 test('v9: catene senza perdita, ore sconosciute distinte da zero, agenda invariata', () => {
     const input = historyDatabase();
+    input.releasePlan.ganttHistory.chains[1].periods[0].remainingMinutes = 75;
     const db = normalizeDatabase(input).database;
     assert.deepEqual(db.releasePlan.ganttHistory, input.releasePlan.ganttHistory);
     assert.deepEqual(normalizeDatabase(JSON.parse(JSON.stringify(db))).database, db);
+    const schedule = buildPlanSchedule(db);
+    const view = buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule));
+    const deferred = view.rows.find(row => row.id === 'group-1');
+    assert.equal(deferred.bars.filter(bar => bar.topic).length, 0);
+    assert.equal(view.undated, 1);
     const old = structuredClone(db);
     old.releasePlan.schemaVersion = 8;
     delete old.releasePlan.ganttHistory;
-    assert.deepEqual(buildPlanSchedule(db), buildPlanSchedule(old));
+    assert.deepEqual(schedule, buildPlanSchedule(old));
     assert.equal(buildGanttChains(old, buildPlanSchedule(old)), null);
 });
 
