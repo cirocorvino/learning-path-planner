@@ -6325,8 +6325,15 @@
             if (bar.recognizedMinutes != null) lines.push('Riconosciute: ' + formatDuration(bar.recognizedMinutes));
             if (bar.remainingMinutes != null) lines.push('Residuo a fine periodo: ' + formatDuration(bar.remainingMinutes));
             if (activity) lines.push('Tempo coperto: ' + formatElapsedSeconds(activity.dailyUnionElapsedSeconds));
-            if (row.chain) lines.push('Riesame: ' + ganttStates[row.chain.outcome] + '. ' + row.chain.note);
-            else if (activity) lines.push(activity.summary);
+            if (row.chain) {
+                lines.push('Riesame: ' + ganttStates[row.chain.outcome] + '. ' + row.chain.note);
+                lines.push('Riferimento del riesame: ' + row.chain.evidence);
+            } else if (activity) {
+                lines.push(activity.summary);
+                if (activity.verificationEvidenceIds.length) {
+                    lines.push('Riferimenti: ' + activity.verificationEvidenceIds.join(', '));
+                }
+            }
             if (previous) lines.push((bar.status === 'rescheduled' ? 'Riprende da ' : 'Periodo precedente: ') + barDates(previous));
             for (const pass of next) lines.push('Periodo successivo: ' + barDates(pass));
             return lines.join('\n');
