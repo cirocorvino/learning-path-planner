@@ -935,6 +935,27 @@ test('v9: i rimandi seguono il titolare senza aggiungere minuti o seconde ripian
         .reduce((n, b) => n + b.plannedMinutes, 0), schedule.totalMinutes);
 });
 
+test('v9: la settimana indisponibile separa due rimandi allo stesso titolare', () => {
+    const input = historyDatabase();
+    input.releasePlan.ganttHistory.chains[1].relatedTopicIds = ['goals'];
+    Object.assign(input.releasePlan.capacity, { scheduleMode: 'clock_slots', effortUnit: 'clock_minutes' });
+    input.plan.weeklyTargetMinutes = 30;
+    input.settings.calendarExceptions = Array.from({ length: 7 }, (_, i) => ({
+        id: 'blocked-' + i, focusAvailable: false,
+        date: new Date(Date.UTC(2026, 7, 31 + i)).toISOString().slice(0, 10)
+    }));
+    const db = normalizeDatabase(input).database;
+    const schedule = buildPlanSchedule(db);
+    const view = buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule));
+    const refs = view.rows.find(row => row.id === 'group-1').references;
+    assert.deepEqual(refs.map(ref => [ref.targetKey, ref.startDate, ref.endDate]), [
+        ['planned:goals:0', '2026-08-24', '2026-08-30'],
+        ['planned:goals:2', '2026-09-07', '2026-09-13']
+    ]);
+    assert.equal(view.replannedCount, 1);
+    assert.equal(view.replannedMinutes, 60);
+});
+
 test('v9: lo slot di stima non assegna una data all’intervento rinviato', () => {
     const input = historyDatabase();
     const [first, second] = input.releasePlan.ganttHistory.chains;
