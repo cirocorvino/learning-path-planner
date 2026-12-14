@@ -864,6 +864,43 @@ test('più riprese e due residui: stessa origine, nessuna duplicazione, solo set
         .reduce((n, b) => n + b.plannedMinutes, 0), schedule.totalMinutes);
 });
 
+test('v9: il rimando privilegia il futuro e poi il periodo storico che contiene il topic', () => {
+    const input = historyDatabase();
+    const p = input.releasePlan;
+    const [chain, other] = p.ganttHistory.chains;
+    chain.activityIds.push(...other.activityIds);
+    chain.periods.push(...other.periods);
+    p.ganttHistory.chains.pop();
+    const [first, second] = p.scheduleReconciliation.activities;
+    first.sourceTopicIds = [];
+    second.sourceTopicIds = ['goals'];
+    const db = normalizeDatabase(input).database;
+    const target = () => {
+        const schedule = buildPlanSchedule(db);
+        return buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule)).byTopic.get('goals');
+    };
+    assert.equal(target().topic.id, 'goals');
+    db.state.progress.goals = { completed: true, completedMinutes: 0 };
+    assert.equal(target().activity.id, second.id);
+});
+
+test('v9: gli ID importati non assorbono storico autonomo o futuro di un altro topic', () => {
+    const input = historyDatabase();
+    const [chain] = input.releasePlan.ganttHistory.chains;
+    input.releasePlan.ganttHistory.chains.pop();
+    const nav = buildReleaseTopicNavigation(input, buildPlanSchedule(input));
+    const other = [...nav.topics.values()].find(t => t.id !== 'goals' && t.planned);
+    for (const id of ['actual:added-planning', 'topic:' + other.id]) {
+        chain.id = id;
+        const db = normalizeDatabase(input).database;
+        const schedule = buildPlanSchedule(db);
+        const { rows } = buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule));
+        assert.equal(new Set(rows.map(r => r.id)).size, rows.length);
+        assert.equal(rows.flatMap(r => r.bars).filter(b => b.activity).length, 2);
+        assert.ok(rows.some(r => !r.chain && r.bars.some(b => b.topic?.id === other.id)));
+    }
+});
+
 test('rifiuta confronti v6 incoerenti o ambigui', () => {
     const invalidStatus = comparedReleaseDatabase();
     invalidStatus.releasePlan.latestComparison.sections[0].status = 'maybe';

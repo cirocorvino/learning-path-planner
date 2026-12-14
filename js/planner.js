@@ -433,7 +433,8 @@ export function buildGanttChains(database, schedule, navigation) {
     const dates = [schedule.startDate, schedule.endDate];
     for (const activity of schedule.actualActivities) {
         const chain = linked.get(activity.id);
-        const id = chain?.id ?? 'actual:' + activity.id;
+        // Imported IDs allow colons but never '/', reserved here for generated rows.
+        const id = chain?.id ?? 'actual/' + activity.id;
         if (rows.has(id)) continue;
         const row = { id, title: activity.title, chain, topics: [], bars: [] };
         rows.set(id, row);
@@ -459,7 +460,7 @@ export function buildGanttChains(database, schedule, navigation) {
             const allocations = getModuleWeekAllocations(database, module.id, weekIndex, schedule);
             for (const { topicId, minutes } of allocations) {
                 const topic = navigation.topics.get(topicId);
-                const id = owner.get(topicId) ?? 'topic:' + topicId;
+                const id = owner.get(topicId) ?? 'topic/' + topicId;
                 if (!rows.has(id)) rows.set(id, { id, title: topic.title, topics: [], bars: [] });
                 const row = rows.get(id);
                 const start = addDays(parseIsoDate(module.startDate), weekIndex * 7);
@@ -484,7 +485,10 @@ export function buildGanttChains(database, schedule, navigation) {
         const row = rows.get(owner.get(topic.id));
         if (row) {
             row.topics.push(topic);
-            byTopic.set(topic.id, row.bars.find(b => b.topic?.id === topic.id) || row.bars[0]);
+            const target = row.bars.find(b => b.topic?.id === topic.id)
+                ?? row.bars.find(b => b.activity?.sourceTopicIds.includes(topic.id))
+                ?? row.bars[0];
+            byTopic.set(topic.id, target);
         }
     }
     const items = [...rows.values()];
