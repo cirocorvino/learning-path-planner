@@ -2046,7 +2046,7 @@ code {
 #ganttLegend .chain-bar--shared::before, .chain-track .chain-bar--shared {
     box-sizing: border-box;
     border: 2px dashed #68329e;
-    background: #f1e7ff;
+    --pass-color: #f1e7ff;
 }
 .chain-bar--unverified { --pass-color: #526379; }
 .chain-row small, .chain-row details a {
