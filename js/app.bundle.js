@@ -6313,6 +6313,17 @@
             not_executed: 'Non svolta', suspended: 'Sospesa', cancelled: 'Annullata', deferred: 'Rinviata'
         };
 
+        function ganttActivityBadge(activity, chain) {
+            if (!activity) return null;
+            const completed = chain ? chain.outcome === 'complete' : activity.evidenceVerified;
+            const status = activity.status === 'complete' ? 'unverified' : activity.status;
+            const label = chain ? 'Riesame · ' + ganttStates[chain.outcome] : ganttStates[status];
+            return createElement('span', {
+                className: 'release-evidence-badge' + (completed ? ' release-evidence-badge--verified' : ''),
+                text: completed ? '✓ Attività completata' : label || ganttStates.unverified
+            });
+        }
+
         function barDates(bar) {
             const date = value => formatDate(value, currentDatabase.metadata.locale, { year: true });
             return date(bar.startDate) + ' – ' + date(bar.endDate);
@@ -6450,7 +6461,7 @@
                 }
                 const label = createElement('div', { attributes: { role: 'cell' } }, [
                     createElement('strong', { className: 'gantt__module-title', text: row.title }),
-                    chain && createElement('span', { className: 'chain-outcome', text: 'Riesame · ' + ganttStates[chain.outcome] }),
+                    ganttActivityBadge(bars[0].activity, chain),
                     workPackageTargets(wpIds),
                     linkList([...new Map(row.topics.flatMap(t => topicIssueLinks(currentDatabase.releasePlan, t.id))
                         .map(link => [link.href, link])).values()])
@@ -6547,7 +6558,7 @@
                     createElement('div', { attributes: { role: 'cell' } }, [
                         createElement('div', { className: 'gantt__actual-title' }, [
                             createElement('span', { className: 'gantt__module-title', text: activity.title }),
-                            reconciliationEvidenceBadge(activity)
+                            ganttActivityBadge(activity)
                         ]),
                         createElement('span', {
                             className: 'gantt__module-meta',

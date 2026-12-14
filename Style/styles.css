@@ -1887,9 +1887,9 @@ code {
 
 .gantt__actual-title {
     display: flex;
-    flex-wrap: wrap;
+    flex-direction: column;
     gap: 0.35rem 0.55rem;
-    align-items: center;
+    align-items: flex-start;
     min-width: 0;
     margin-bottom: 0.2rem;
 }
@@ -2044,7 +2044,7 @@ code {
 .chain-bar--complete { --pass-color: #087160; }
 .chain-bar--rescheduled { --pass-color: #793db1; }
 .chain-bar--unverified { --pass-color: #526379; }
-.chain-row small, .chain-row .chain-outcome, .chain-row details a {
+.chain-row small, .chain-row details a {
     display: block;
     margin-top: .35rem;
     color: #364d65;
