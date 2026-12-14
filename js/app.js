@@ -1449,6 +1449,7 @@ function reconciliationEvidenceBadge(activity) {
 }
 
 const ganttStates = {
+    shared: 'Pianificata su un’altra riga',
     planned: 'Pianificata', rescheduled: 'Attività ripianificata', partial: 'Attività in parte documentata',
     in_progress: 'In corso', complete: 'Completata', unverified: 'Esito non documentato',
     not_executed: 'Non svolta', suspended: 'Sospesa', cancelled: 'Annullata', deferred: 'Rinviata'
@@ -1458,12 +1459,17 @@ function ganttActivityBadge(activity, chain) {
     if (!activity) return null;
     const completed = chain ? chain.outcome === 'complete' : activity.evidenceVerified;
     const status = activity.status === 'complete' ? 'unverified' : activity.status;
-    const label = chain && chain.outcome !== 'partial' ? 'Riesame · ' + ganttStates[chain.outcome]
-        : ganttStates[chain?.outcome ?? status];
+    const label = chain ? reviewLabel(chain.outcome) : ganttStates[status];
     return createElement('span', {
         className: 'release-evidence-badge' + (completed ? ' release-evidence-badge--verified' : ''),
         text: completed ? '✓ Attività completata' : label || ganttStates.unverified
     });
+}
+
+function reviewLabel(outcome) {
+    if (outcome === 'deferred') return 'Da pianificare';
+    if (outcome === 'unverified') return 'Chiusura da verificare';
+    return outcome === 'partial' ? ganttStates.partial : 'Riesame · ' + ganttStates[outcome];
 }
 
 function barDates(bar) {
@@ -1471,8 +1477,11 @@ function barDates(bar) {
     return date(bar.startDate) + ' – ' + date(bar.endDate);
 }
 
-function barDescription(row, index) {
-    const bar = row.bars[index];
+function barDescription(row, bar) {
+    if (bar.targetKey) {
+        return [bar.title, barDates(bar), ganttStates.shared,
+            'Ore conteggiate solo sulla riga ' + bar.ownerTitle, 'Vai a ' + bar.ownerTitle].join('\n');
+    }
     const previous = bar.previous;
     const next = row.bars.filter(b => b.previous === bar);
     const activity = bar.activity;
@@ -1487,7 +1496,8 @@ function barDescription(row, index) {
         const review = bar.completedInPeriod ? 'Completata in questo periodo'
             : activity && row.chain.outcome === 'complete' && bar.status !== 'complete'
                 ? 'Attività completata, chiusura non attestata in questo periodo'
-                : ganttStates[row.chain.outcome];
+                : ['deferred', 'unverified'].includes(row.chain.outcome)
+                    ? reviewLabel(row.chain.outcome) : ganttStates[row.chain.outcome];
         lines.push('Riesame: ' + review, 'Motivo: ' + row.chain.note);
         lines.push('Riferimento del riesame: ' + row.chain.evidence);
     } else if (activity) {
@@ -1526,6 +1536,11 @@ document.addEventListener('scroll', event => {
 
 function openChainBar(bar, button) {
     hideGanttTooltip();
+    if (bar.targetKey) {
+        const target = ganttButtons.get(bar.targetKey);
+        visitReleaseLocation(target.id, button, () => followReleaseTarget(target));
+        return;
+    }
     visitReleaseLocation('weekDetail', button, () => {
         if (bar.topic) {
             selectedActualWeekStart = selectedActualActivityId = null;
@@ -1550,7 +1565,7 @@ function createChainTrack(row, months, totalDays, startDate) {
     // Keep short or coincident periods separately focusable without moving their start date.
     const lanes = [];
     const ends = new Map();
-    row.bars.forEach((bar, index) => {
+    row.bars.concat(row.references).forEach((bar, index) => {
         const left = daysBetween(startDate, bar.startDate) / totalDays * 100;
         const width = (daysBetween(bar.startDate, bar.endDate) + 1) / totalDays * 100;
         const lastEnd = ends.get(bar.previous);
@@ -1566,7 +1581,7 @@ function createChainTrack(row, months, totalDays, startDate) {
         ends.set(bar, lanes[lane]);
         const button = createElement('button', {
             type: 'button', className: 'gantt__bar chain-bar chain-bar--' + bar.status,
-            attributes: { id: 'gantt-origin-' + bar.key, 'aria-label': barDescription(row, index) }
+            attributes: { id: 'gantt-origin-' + bar.key, 'aria-label': barDescription(row, bar) }
         });
         button.style.left = 'min(' + left + '%, 100% - 24px)';
         button.style.top = (5 + lane * 32) + 'px';
@@ -1597,7 +1612,7 @@ function renderChainRows(view, months, totalDays) {
         createElement('p', { text: 'Ore riconosciute meno previste: ' + diff +
             '. Ore spostate e ritardo medio non determinabili senza una scadenza e una quota originarie confrontabili. Nessuno slittamento del rilascio dedotto.' })
     );
-    elements.ganttLegend.replaceChildren(...['partial', 'complete', 'planned', 'rescheduled', 'unverified'].map(status =>
+    elements.ganttLegend.replaceChildren(...['partial', 'complete', 'planned', 'rescheduled', 'shared', 'unverified'].map(status =>
         createElement('span', { className: 'chain-bar--' + status, text: ganttStates[status] })));
     for (const row of view.rows) {
         const { chain, bars } = row;
@@ -1624,15 +1639,22 @@ function renderChainRows(view, months, totalDays) {
             }
             for (const id of chain.relatedTopicIds) {
                 const target = view.byTopic.get(id);
+                if (row.references.some(ref => ref.targetKey === target?.key)) continue;
                 review.append(releaseTargetLink(target ? 'gantt-origin-' + target.key : 'topic-index-' + id,
                     currentTopicNavigation.topics.get(id).title));
+            }
+            for (const ref of row.references) {
+                label.append(createElement('small', { text: 'Ore conteggiate solo sulla riga ' + ref.ownerTitle }),
+                    releaseTargetLink('gantt-origin-' + ref.targetKey, 'Vai a ' + ref.ownerTitle + ' · ' + barDates(ref)));
             }
             label.append(review);
         }
         const effort = createElement('div', { attributes: { role: 'cell' } });
         const dates = createElement('div', { attributes: { role: 'cell' } });
         if (planned.length) effort.append(createElement('strong', {
-            text: formatDuration(planned.reduce((sum, b) => sum + b.plannedMinutes, 0)) + ' residue'
+            text: formatDuration(planned.reduce((sum, b) => sum + b.plannedMinutes, 0)) +
+                (chain?.outcome === 'deferred' ? ' solo per perimetro e stima'
+                    : chain?.outcome === 'unverified' ? ' solo per verifica' : ' residue')
         }));
         for (const b of bars) {
             if (b.activity) effort.append(createElement('small', {
@@ -1640,6 +1662,9 @@ function renderChainRows(view, months, totalDays) {
             }));
             dates.append(createElement('small', { text: barDates(b) }));
         }
+        for (const ref of row.references) dates.append(createElement('small', {
+            text: ganttStates.shared + ' · ' + barDates(ref)
+        }));
         elements.ganttRows.append(createElement('div', {
             className: 'gantt__row chain-row', attributes: { role: 'row', id: 'chain-' + row.id }
         }, [label, effort, dates, createChainTrack(row, months, totalDays, view.startDate)]));

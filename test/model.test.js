@@ -903,6 +903,52 @@ test('più riprese e due residui: stessa origine, nessuna duplicazione, solo set
         .reduce((n, b) => n + b.plannedMinutes, 0), schedule.totalMinutes);
 });
 
+test('v9: i rimandi seguono il titolare senza aggiungere minuti o seconde ripianificazioni', () => {
+    const input = historyDatabase();
+    const [owner, source] = input.releasePlan.ganttHistory.chains;
+    source.outcome = 'partial';
+    source.relatedTopicIds = ['goals'];
+    const db = normalizeDatabase(input).database;
+    const schedule = buildPlanSchedule(db);
+    const nav = buildReleaseTopicNavigation(db, schedule);
+    const view = buildGanttChains(db, schedule, nav);
+    const holder = view.rows.find(row => row.id === owner.id);
+    const referrer = view.rows.find(row => row.id === source.id);
+    const target = holder.bars.find(bar => bar.topic?.id === 'goals');
+    assert.equal(referrer.references.length, 1);
+    const [ref] = referrer.references;
+    assert.equal(ref.targetKey, target.key);
+    assert.equal(ref.ownerTitle, holder.title);
+    assert.equal(ref.startDate, target.startDate);
+    assert.equal(ref.endDate, target.endDate);
+    assert.equal(ref.plannedMinutes, undefined);
+    assert.equal(referrer.bars.filter(b => b.topic).length, 0);
+    assert.equal(view.byTopic.get('goals'), target);
+    assert.equal(view.undated, 0);
+    assert.equal(view.replannedCount, 1);
+    assert.equal(view.replannedMinutes, target.plannedMinutes);
+    db.releasePlan.ganttHistory.chains[1].outcome = 'complete';
+    const closed = buildGanttChains(db, schedule, nav).rows.find(row => row.id === source.id);
+    assert.deepEqual(closed.references, []);
+    assert.deepEqual(closed.chain.relatedTopicIds, ['goals']);
+    assert.equal(view.rows.flatMap(row => row.bars).filter(b => b.topic)
+        .reduce((n, b) => n + b.plannedMinutes, 0), schedule.totalMinutes);
+});
+
+test('v9: lo slot di stima non assegna una data all’intervento rinviato', () => {
+    const input = historyDatabase();
+    const [first, second] = input.releasePlan.ganttHistory.chains;
+    first.outcome = 'deferred';
+    second.outcome = 'unverified';
+    const db = normalizeDatabase(input).database;
+    const schedule = buildPlanSchedule(db);
+    const view = buildGanttChains(db, schedule, buildReleaseTopicNavigation(db, schedule));
+    assert.equal(view.rows.find(r => r.id === first.id).bars.find(b => b.topic).status, 'planned');
+    assert.equal(view.undated, 1);
+    assert.equal(view.unverified, 1);
+    assert.equal(view.replannedCount, 0);
+});
+
 test('v9: il rimando privilegia il futuro e poi il periodo storico che contiene il topic', () => {
     const input = historyDatabase();
     const p = input.releasePlan;

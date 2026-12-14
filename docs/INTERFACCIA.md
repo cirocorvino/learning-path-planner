@@ -130,6 +130,10 @@ Ogni giorno presenta una riga sintetica per ruolo. La seconda colonna riporta il
 
 ## Diagramma di Gantt
 
+Una barra viola tratteggiata indica «Pianificata su un’altra riga». Un clic, Invio o un tocco porta alla barra che contiene le ore, nello stesso periodo. Da lì apri la settimana. Il rimando non aggiunge ore al piano. Se il lavoro riprende in più periodi, ciascun rimando porta al suo periodo.
+
+«Da pianificare» indica che manca la data dell’intervento: una barra per definirne il perimetro e la stima riguarda solo quella valutazione. «Chiusura da verificare» indica invece una verifica delle prove. Questi due tipi di verifica consumano capacità, ma non sono ripianificazioni del lavoro originario.
+
 Nei piani di rilascio v9 la riga segue una singola attività nel tempo. I passaggi documentati restano distinti; le frecce collegano i periodi e il colore indica lo stato. Le barre future usano le settimane con minuti assegnati. Un anticipo non è un ritardo. «Esito e riferimenti» distingue il riesame di oggi dallo stato di allora: un esito non documentato non dimostra che il lavoro non sia stato svolto. I rinvii senza data rimangono senza barra futura.
 
 Passa il puntatore sulla barra o raggiungila con Tab per leggere il periodo. Escape chiude il tooltip. Clic, Invio o tocco aprono la settimana; in «Periodo selezionato nel Gantt» trovi le stesse informazioni anche al tocco. «Torna al Gantt» riporta alla barra di origine. I rimandi tra righe non duplicano il lavoro.

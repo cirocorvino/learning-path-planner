@@ -495,6 +495,22 @@ export function buildGanttChains(database, schedule, navigation) {
         }
     }
     const items = [...rows.values()];
+    // References point to actual allocated segments. They never own hours or topics.
+    for (const row of items) {
+        row.references = [];
+        if (row.chain?.outcome === 'complete') continue;
+        for (const id of row.chain?.relatedTopicIds ?? []) {
+            const holder = rows.get(owner.get(id));
+            if (!holder || holder === row) continue;
+            for (const target of holder.bars.filter(bar => bar.topic?.id === id)) {
+                row.references.push({
+                    key: 'shared/' + row.id + '/' + target.key, targetKey: target.key,
+                    ownerTitle: holder.title, title: target.title, status: 'shared',
+                    startDate: target.startDate, endDate: target.endDate
+                });
+            }
+        }
+    }
     // Future siblings continue the last historical pass, never each other.
     for (const row of items) {
         let lastActual = null;
@@ -513,8 +529,9 @@ export function buildGanttChains(database, schedule, navigation) {
         rows: items, byTopic, startDate: dates[0], endDate: dates.at(-1),
         comparable, partial: history.chains.filter(c => c.outcome === 'partial').length,
         unverified: history.chains.filter(c => c.outcome === 'unverified').length,
-        undated: items.filter(r => ['partial', 'deferred', 'rescheduled'].includes(r.chain?.outcome) &&
-            !r.bars.some(b => b.topic) && !r.chain.relatedTopicIds.some(t => byTopic.get(t)?.topic)).length,
+        undated: items.filter(r => r.chain?.outcome === 'deferred' ||
+            (['partial', 'rescheduled'].includes(r.chain?.outcome) &&
+                !r.bars.some(b => b.topic) && !r.references.length)).length,
         replannedCount: new Set(replanned.map(b => b.topic.id)).size,
         replannedMinutes: replanned.reduce((sum, b) => sum + b.plannedMinutes, 0)
     };

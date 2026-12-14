@@ -2043,6 +2043,11 @@ code {
 .chain-bar--partial, .chain-bar--in_progress { --pass-color: #a55309; }
 .chain-bar--complete { --pass-color: #087160; }
 .chain-bar--rescheduled { --pass-color: #793db1; }
+#ganttLegend .chain-bar--shared::before, .chain-track .chain-bar--shared {
+    box-sizing: border-box;
+    border: 2px dashed #68329e;
+    background: #f1e7ff;
+}
 .chain-bar--unverified { --pass-color: #526379; }
 .chain-row small, .chain-row details a {
     display: block;
