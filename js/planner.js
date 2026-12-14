@@ -417,6 +417,102 @@ export function getModuleWeekAllocations(database, moduleId, weekIndex, schedule
     return allocations;
 }
 
+// The ledger owns dates and elapsed time. Only weekly allocations own future minutes.
+export function buildGanttChains(database, schedule, navigation) {
+    const history = database.releasePlan?.ganttHistory;
+    if (!history) return null;
+    const owner = new Map();
+    const rows = new Map();
+    const historical = new Map(schedule.actualActivities.map(activity => [activity.id, activity]));
+    const linked = new Map();
+    const byTopic = new Map();
+    for (const chain of history.chains) {
+        chain.activityIds.forEach(id => linked.set(id, chain));
+        chain.topicIds.forEach(id => owner.set(id, chain.id));
+    }
+    const dates = [schedule.startDate, schedule.endDate];
+    for (const activity of schedule.actualActivities) {
+        const chain = linked.get(activity.id);
+        const id = chain?.id ?? 'actual:' + activity.id;
+        if (rows.has(id)) continue;
+        const row = { id, title: activity.title, chain, topics: [], bars: [] };
+        rows.set(id, row);
+        for (const key of chain?.activityIds ?? [activity.id]) {
+            const item = historical.get(key);
+            const period = chain?.periods.find(p => p.activityId === key);
+            dates.push(item.startDate, item.endDate);
+            row.bars.push({
+                key: 'actual:' + key, activity: item, title: item.title,
+                startDate: item.startDate, endDate: item.endDate,
+                status: item.status, plannedMinutes: item.baselinePlannedMinutes,
+                recognizedMinutes: period?.recognizedMinutes ?? null,
+                remainingMinutes: period?.remainingMinutes ?? null
+            });
+            for (const topicId of item.sourceTopicIds) {
+                if (!owner.has(topicId) && !chain?.relatedTopicIds.includes(topicId)) owner.set(topicId, id);
+            }
+        }
+    }
+    const future = new Map();
+    for (const module of schedule.modules) {
+        for (let weekIndex = 0; weekIndex < module.weeks; weekIndex++) {
+            const allocations = getModuleWeekAllocations(database, module.id, weekIndex, schedule);
+            for (const { topicId, minutes } of allocations) {
+                const topic = navigation.topics.get(topicId);
+                const id = owner.get(topicId) ?? 'topic:' + topicId;
+                if (!rows.has(id)) rows.set(id, { id, title: topic.title, topics: [], bars: [] });
+                const row = rows.get(id);
+                const start = addDays(parseIsoDate(module.startDate), weekIndex * 7);
+                let bar = future.get(topicId);
+                if (!bar || bar.lastWeek + 1 !== weekIndex) {
+                    bar = {
+                        key: 'planned:' + topicId + ':' + weekIndex, topic, title: topic.title,
+                        moduleId: module.id, weekIndex, startDate: toIsoDate(start), plannedMinutes: 0,
+                        status: ['partial', 'rescheduled'].includes(row.chain?.outcome) ? 'rescheduled' : 'planned'
+                    };
+                    future.set(topicId, bar);
+                    row.bars.push(bar);
+                }
+                bar.lastWeek = weekIndex;
+                bar.endDate = toIsoDate(addDays(start, 6));
+                bar.plannedMinutes += minutes;
+                owner.set(topicId, id);
+            }
+        }
+    }
+    for (const topic of navigation.topics.values()) {
+        const row = rows.get(owner.get(topic.id));
+        if (row) {
+            row.topics.push(topic);
+            byTopic.set(topic.id, row.bars.find(b => b.topic?.id === topic.id) || row.bars[0]);
+        }
+    }
+    const items = [...rows.values()];
+    // Future siblings continue the last historical pass, never each other.
+    for (const row of items) {
+        let lastActual = null;
+        const lastByTopic = new Map();
+        for (const bar of row.bars) {
+            bar.previous = bar.topic ? lastByTopic.get(bar.topic.id) ?? lastActual : lastActual;
+            if (bar.topic) lastByTopic.set(bar.topic.id, bar);
+            else lastActual = bar;
+        }
+    }
+    const bars = items.flatMap(row => row.bars);
+    const comparable = bars.filter(bar => bar.activity && bar.plannedMinutes != null && bar.recognizedMinutes != null);
+    const replanned = bars.filter(b => b.status === 'rescheduled');
+    dates.sort();
+    return {
+        rows: items, byTopic, startDate: dates[0], endDate: dates.at(-1),
+        comparable, partial: history.chains.filter(c => c.outcome === 'partial').length,
+        unverified: history.chains.filter(c => c.outcome === 'unverified').length,
+        undated: items.filter(r => ['partial', 'deferred', 'rescheduled'].includes(r.chain?.outcome) &&
+            !r.bars.some(b => b.topic) && !r.chain.relatedTopicIds.some(t => byTopic.get(t)?.topic)).length,
+        replannedCount: new Set(replanned.map(b => b.topic.id)).size,
+        replannedMinutes: replanned.reduce((sum, b) => sum + b.plannedMinutes, 0)
+    };
+}
+
 export function buildReleaseTopicNavigation(database, schedule) {
     const release = database.releasePlan;
     const topics = new Map();

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { buildGanttChains, buildPlanSchedule, buildReleaseTopicNavigation, getWeekAgenda } from '../js/planner.js';
 
 import {
     DATABASE_KIND,
@@ -786,6 +787,75 @@ test('mantiene i rimandi gate e milestone v8 e respinge WP ignoti o duplicati', 
     value.releasePlan.gates[0].workPackageIds = ['wp-one'];
     value.releasePlan.milestones[0].workPackageIds = ['unknown'];
     assert.throws(() => normalizeDatabase(value), /milestones.*sconosciuto/);
+});
+
+function historyDatabase() {
+    const db = comparedReleaseDatabase();
+    const p = db.releasePlan;
+    p.schemaVersion = 9;
+    p.issueTrace = { topicIssues: [], pullRequests: [] };
+    p.scheduleReconciliation = reconciledActualWorkReleaseDatabase().releasePlan.scheduleReconciliation;
+    p.ganttHistory = { version: 1, chains: p.scheduleReconciliation.activities.map((a, i) => ({
+        id: 'group-' + i, activityIds: [a.id], topicIds: a.sourceTopicIds, relatedTopicIds: [],
+        relatedActivityIds: [], outcome: i ? 'deferred' : 'partial', note: 'Verifica', evidence: 'Rapporto',
+        periods: [{ activityId: a.id, recognizedMinutes: i ? null : 0, remainingMinutes: null }]
+    })) };
+    return db;
+}
+
+test('v9: catene senza perdita, ore sconosciute distinte da zero, agenda invariata', () => {
+    const input = historyDatabase();
+    const db = normalizeDatabase(input).database;
+    assert.deepEqual(db.releasePlan.ganttHistory, input.releasePlan.ganttHistory);
+    assert.deepEqual(normalizeDatabase(JSON.parse(JSON.stringify(db))).database, db);
+    const old = structuredClone(db);
+    old.releasePlan.schemaVersion = 8;
+    delete old.releasePlan.ganttHistory;
+    assert.deepEqual(buildPlanSchedule(db), buildPlanSchedule(old));
+    assert.equal(buildGanttChains(old, buildPlanSchedule(old)), null);
+});
+
+test('v9: respinge cicli, titolari doppi, ID ignoti, date e minuti impossibili', () => {
+    for (const mutate of [
+        ([a,b]) => { a.relatedActivityIds = b.activityIds; b.relatedActivityIds = a.activityIds; },
+        ([a,b]) => { b.topicIds = a.topicIds; },
+        ([a,b]) => { b.activityIds = a.activityIds; },
+        ([a]) => { a.relatedTopicIds = ['missing']; },
+        ([a]) => { a.relatedActivityIds = ['missing']; },
+        ([a]) => { a.periods[0].remainingMinutes = -1; },
+        ([a]) => { a.periods[0].recognizedMinutes = ''; },
+        ([a]) => { a.outcome = 'maybe'; },
+        (_,p) => { p.scheduleReconciliation.activities[0].endDate = '2026-02-31'; }
+    ]) {
+        const input = historyDatabase();
+        mutate(input.releasePlan.ganttHistory.chains, input.releasePlan);
+        assert.throws(() => normalizeDatabase(input), /ganttHistory|endDate/);
+    }
+});
+
+test('più riprese e due residui: stessa origine, nessuna duplicazione, solo settimane allocate', () => {
+    const input = historyDatabase();
+    const p = input.releasePlan;
+    const [chain, second] = p.ganttHistory.chains;
+    chain.activityIds.push(...second.activityIds);
+    chain.periods.push(...second.periods);
+    p.ganttHistory.chains.pop();
+    const db = normalizeDatabase(input).database;
+    const schedule = buildPlanSchedule(db);
+    const nav = buildReleaseTopicNavigation(db, schedule);
+    const other = [...nav.topics.values()].find(t => t.id !== 'goals' && t.planned);
+    db.releasePlan.ganttHistory.chains[0].topicIds.push(other.id);
+    const view = buildGanttChains(db, schedule, nav);
+    const row = view.rows.find(r => r.id === chain.id);
+    assert.equal(row.bars[1].previous, row.bars[0]);
+    assert.equal(view.replannedCount, 2);
+    for (const bar of row.bars.filter(b => b.topic)) {
+        assert.equal(bar.previous, row.bars[1]);
+        assert.equal(bar.status, 'rescheduled');
+        assert.equal(bar.startDate, getWeekAgenda(db, bar.moduleId, bar.weekIndex, schedule).weekStart);
+    }
+    assert.equal(view.rows.flatMap(r => r.bars).filter(b => b.topic)
+        .reduce((n, b) => n + b.plannedMinutes, 0), schedule.totalMinutes);
 });
 
 test('rifiuta confronti v6 incoerenti o ambigui', () => {

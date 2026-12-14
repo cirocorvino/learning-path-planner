@@ -8,7 +8,7 @@
     <title>Learning Path Planner</title>
     <link rel="icon" type="image/svg+xml" href="Style/favicon.svg">
     <link rel="manifest" href="Style/manifest.json">
-    <link rel="stylesheet" href="Style/styles.css?v=10">
+    <link rel="stylesheet" href="Style/styles.css?v=12">
 </head>
 <body>
     <header class="hero">
@@ -125,6 +125,7 @@
                     <h3 id="releaseStateTitle">Che cosa significa oggi</h3>
                     <span id="releaseDeliveryTotals" class="release-state-summary__totals"></span>
                 </summary>
+                <div id="ganttVariance" class="hidden"></div>
                 <div id="releaseStatusComparison" class="release-section-comparison"></div>
                 <p id="releaseStatusHeadline" class="release-state-summary__headline"></p>
                 <p id="releaseFunctionalNote" class="muted"></p>
@@ -216,6 +217,8 @@
                 <p id="planPeriod" class="muted"></p>
             </div>
             <div id="ganttComparison" class="release-section-comparison hidden"></div>
+            <div id="ganttLegend" class="hidden"></div>
+            <div id="ganttTooltip" role="tooltip" hidden></div>
             <div id="ganttEmpty" class="empty hidden">
                 Il piano non contiene ancora moduli. Usa “Moduli e argomenti” per iniziare.
             </div>
@@ -371,6 +374,6 @@
         </form>
     </dialog>
 
-    <script defer src="js/app.bundle.js?v=11"></script>
+    <script defer src="js/app.bundle.js?v=12"></script>
 </body>
 </html>

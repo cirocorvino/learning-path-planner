@@ -7,9 +7,9 @@
         const PLAN_KIND = 'learning-plan';
         const SCHEMA_VERSION = 2;
         const RELEASE_DATABASE_SCHEMA_VERSION = 3;
-        const RELEASE_PLAN_SCHEMA_VERSION = 8;
+        const RELEASE_PLAN_SCHEMA_VERSION = 9;
 
-        const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, 7, RELEASE_PLAN_SCHEMA_VERSION];
+        const SUPPORTED_RELEASE_PLAN_SCHEMA_VERSIONS = [1, 2, 3, 4, 5, 6, 7, 8, RELEASE_PLAN_SCHEMA_VERSION];
         const RELEASE_SCHEDULE_MODES = ['clock_slots', 'abstract_weekly_capacity'];
         const RELEASE_EFFORT_UNITS = ['clock_minutes', 'agentic_equivalent_minutes'];
         const RELEASE_COMPARISON_STATUSES = ['changed', 'unchanged', 'not_comparable'];
@@ -1540,6 +1540,73 @@
             return { topicIssues, pullRequests };
         }
 
+        function normalizeGanttHistory(input, topicIds, reconciliation) {
+            const path = 'releasePlan.ganttHistory';
+            const source = requireObject(input, path);
+            if (source.version !== 1) throw new Error(path + ': versione non supportata.');
+            const activities = new Map(reconciliation?.activities.map(a => [a.id, a]));
+            const owners = new Map();
+            const statuses = ['not_executed', 'partial', 'complete', 'suspended', 'cancelled', 'rescheduled', 'unverified', 'deferred'];
+            const chains = requireArray(source.chains, path + '.chains').map((raw, index) => {
+                const at = path + '.chains[' + index + ']';
+                const chain = requireObject(raw, at);
+                const id = validId(chain.id, at + '.id');
+                function ids(key, known, owner) {
+                    const values = requireArray(chain[key], at + '.' + key);
+                    const seen = new Set();
+                    for (const value of values) {
+                        if (!known.has(value)) throw new Error(at + '.' + key + ': riferimento sconosciuto.');
+                        const token = (known === activities ? 'actual:' : 'topic:') + value;
+                        if (seen.has(value) || (owner && owners.has(token))) throw new Error(at + '.' + key + ': duplicato.');
+                        seen.add(value);
+                        if (owner) owners.set(token, id);
+                    }
+                    return values.slice();
+                }
+                const activityIds = ids('activityIds', activities, true);
+                if (!activityIds.length || !statuses.includes(chain.outcome)) throw new Error(at + ': periodo o esito mancante.');
+                const owned = ids('topicIds', topicIds, true);
+                const relatedTopicIds = ids('relatedTopicIds', topicIds, false);
+                const relatedActivityIds = ids('relatedActivityIds', activities, false);
+                const periods = requireArray(chain.periods, at + '.periods').map((item, i) => {
+                    const activity = activities.get(activityIds[i]);
+                    if (!activity || item.activityId !== activity.id || activity.endDate < activity.startDate ||
+                        (i && activities.get(activityIds[i - 1]).startDate > activity.startDate)) {
+                        throw new Error(at + ': sequenza dei periodi non valida.');
+                    }
+                    function minutes(key) {
+                        const value = item[key];
+                        if (value === null) return null;
+                        if (!Number.isSafeInteger(value) || value < 0) throw new Error(at + '.' + key + ': minuti non validi.');
+                        return value;
+                    }
+                    return { activityId: activity.id, recognizedMinutes: minutes('recognizedMinutes'), remainingMinutes: minutes('remainingMinutes') };
+                });
+                if (periods.length !== activityIds.length) throw new Error(at + ': periodi incompleti.');
+                return {
+                    id, activityIds, topicIds: owned, relatedTopicIds, relatedActivityIds, periods,
+                    outcome: chain.outcome, note: requiredString(chain.note, at + '.note', 1200),
+                    evidence: requiredString(chain.evidence, at + '.evidence', 1200)
+                };
+            });
+            uniqueIds(chains, path + '.chains');
+            const visited = new Set();
+            const visiting = new Set();
+            const byId = new Map(chains.map(c => [c.id, c]));
+            function visit(id) {
+                if (!id || visited.has(id)) return;
+                if (visiting.has(id)) throw new Error(path + ': ciclo di rimandi.');
+                visiting.add(id);
+                const chain = byId.get(id);
+                chain.relatedActivityIds.forEach(key => visit(owners.get('actual:' + key)));
+                chain.relatedTopicIds.forEach(key => visit(owners.get('topic:' + key)));
+                visiting.delete(id);
+                visited.add(id);
+            }
+            chains.forEach(c => visit(c.id));
+            return { version: 1, chains };
+        }
+
         function normalizeReleasePlan(input, topicIds, moduleIds) {
             const source = requireObject(input, 'releasePlan');
             const releasePlanSchemaVersion = Number(source.schemaVersion);
@@ -2156,6 +2223,9 @@
 
             return {
                 schemaVersion: releasePlanSchemaVersion,
+                ...(releasePlanSchemaVersion >= 9
+                    ? { ganttHistory: normalizeGanttHistory(source.ganttHistory, topicIds, scheduleReconciliation) }
+                    : {}),
                 sourceSnapshot,
                 ...(hasSnapshotComparison ? { latestComparison } : {}),
                 ...(issueTrace ? { issueTrace } : {}),
@@ -2866,6 +2936,102 @@
             return allocations;
         }
 
+        // The ledger owns dates and elapsed time. Only weekly allocations own future minutes.
+        function buildGanttChains(database, schedule, navigation) {
+            const history = database.releasePlan?.ganttHistory;
+            if (!history) return null;
+            const owner = new Map();
+            const rows = new Map();
+            const historical = new Map(schedule.actualActivities.map(activity => [activity.id, activity]));
+            const linked = new Map();
+            const byTopic = new Map();
+            for (const chain of history.chains) {
+                chain.activityIds.forEach(id => linked.set(id, chain));
+                chain.topicIds.forEach(id => owner.set(id, chain.id));
+            }
+            const dates = [schedule.startDate, schedule.endDate];
+            for (const activity of schedule.actualActivities) {
+                const chain = linked.get(activity.id);
+                const id = chain?.id ?? 'actual:' + activity.id;
+                if (rows.has(id)) continue;
+                const row = { id, title: activity.title, chain, topics: [], bars: [] };
+                rows.set(id, row);
+                for (const key of chain?.activityIds ?? [activity.id]) {
+                    const item = historical.get(key);
+                    const period = chain?.periods.find(p => p.activityId === key);
+                    dates.push(item.startDate, item.endDate);
+                    row.bars.push({
+                        key: 'actual:' + key, activity: item, title: item.title,
+                        startDate: item.startDate, endDate: item.endDate,
+                        status: item.status, plannedMinutes: item.baselinePlannedMinutes,
+                        recognizedMinutes: period?.recognizedMinutes ?? null,
+                        remainingMinutes: period?.remainingMinutes ?? null
+                    });
+                    for (const topicId of item.sourceTopicIds) {
+                        if (!owner.has(topicId) && !chain?.relatedTopicIds.includes(topicId)) owner.set(topicId, id);
+                    }
+                }
+            }
+            const future = new Map();
+            for (const module of schedule.modules) {
+                for (let weekIndex = 0; weekIndex < module.weeks; weekIndex++) {
+                    const allocations = getModuleWeekAllocations(database, module.id, weekIndex, schedule);
+                    for (const { topicId, minutes } of allocations) {
+                        const topic = navigation.topics.get(topicId);
+                        const id = owner.get(topicId) ?? 'topic:' + topicId;
+                        if (!rows.has(id)) rows.set(id, { id, title: topic.title, topics: [], bars: [] });
+                        const row = rows.get(id);
+                        const start = addDays(parseIsoDate(module.startDate), weekIndex * 7);
+                        let bar = future.get(topicId);
+                        if (!bar || bar.lastWeek + 1 !== weekIndex) {
+                            bar = {
+                                key: 'planned:' + topicId + ':' + weekIndex, topic, title: topic.title,
+                                moduleId: module.id, weekIndex, startDate: toIsoDate(start), plannedMinutes: 0,
+                                status: ['partial', 'rescheduled'].includes(row.chain?.outcome) ? 'rescheduled' : 'planned'
+                            };
+                            future.set(topicId, bar);
+                            row.bars.push(bar);
+                        }
+                        bar.lastWeek = weekIndex;
+                        bar.endDate = toIsoDate(addDays(start, 6));
+                        bar.plannedMinutes += minutes;
+                        owner.set(topicId, id);
+                    }
+                }
+            }
+            for (const topic of navigation.topics.values()) {
+                const row = rows.get(owner.get(topic.id));
+                if (row) {
+                    row.topics.push(topic);
+                    byTopic.set(topic.id, row.bars.find(b => b.topic?.id === topic.id) || row.bars[0]);
+                }
+            }
+            const items = [...rows.values()];
+            // Future siblings continue the last historical pass, never each other.
+            for (const row of items) {
+                let lastActual = null;
+                const lastByTopic = new Map();
+                for (const bar of row.bars) {
+                    bar.previous = bar.topic ? lastByTopic.get(bar.topic.id) ?? lastActual : lastActual;
+                    if (bar.topic) lastByTopic.set(bar.topic.id, bar);
+                    else lastActual = bar;
+                }
+            }
+            const bars = items.flatMap(row => row.bars);
+            const comparable = bars.filter(bar => bar.activity && bar.plannedMinutes != null && bar.recognizedMinutes != null);
+            const replanned = bars.filter(b => b.status === 'rescheduled');
+            dates.sort();
+            return {
+                rows: items, byTopic, startDate: dates[0], endDate: dates.at(-1),
+                comparable, partial: history.chains.filter(c => c.outcome === 'partial').length,
+                unverified: history.chains.filter(c => c.outcome === 'unverified').length,
+                undated: items.filter(r => ['partial', 'deferred', 'rescheduled'].includes(r.chain?.outcome) &&
+                    !r.bars.some(b => b.topic) && !r.chain.relatedTopicIds.some(t => byTopic.get(t)?.topic)).length,
+                replannedCount: new Set(replanned.map(b => b.topic.id)).size,
+                replannedMinutes: replanned.reduce((sum, b) => sum + b.plannedMinutes, 0)
+            };
+        }
+
         function buildReleaseTopicNavigation(database, schedule) {
             const release = database.releasePlan;
             const topics = new Map();
@@ -3003,7 +3169,7 @@
             }).format(date);
         }
 
-        return { parseIsoDate, toIsoDate, addDays, daysBetween, getTimelineMonths, minutesBetween, effectiveTopicMinutes, moduleEffectiveMinutes, remainingTopicMinutes, moduleRemainingMinutes, getWeeklyCapacity, getWeekTemplateForStart, getWeekCapacity, buildPlanSchedule, buildReleaseTopicNavigation, getActualWorkWeeks, getReconciledActualActivities, getVisibleGanttModules, getForecastStartDate, getModuleWeekAllocations, getWeekAgenda, formatDuration, formatDate, formatDayName };
+        return { parseIsoDate, toIsoDate, addDays, daysBetween, getTimelineMonths, minutesBetween, effectiveTopicMinutes, moduleEffectiveMinutes, remainingTopicMinutes, moduleRemainingMinutes, getWeeklyCapacity, getWeekTemplateForStart, getWeekCapacity, buildPlanSchedule, buildGanttChains, buildReleaseTopicNavigation, getActualWorkWeeks, getReconciledActualActivities, getVisibleGanttModules, getForecastStartDate, getModuleWeekAllocations, getWeekAgenda, formatDuration, formatDate, formatDayName };
     })();
 
     const releasePresentationApi = (() => {
@@ -4722,7 +4888,7 @@
 
     (() => {
         const { CATEGORY_ROLES, DAY_KEYS, MODULE_MODES, TOPIC_KINDS, calculateReleaseScopeMetrics, createId, databaseHasContent, releaseScopeInversionContributors, summarizeScopeGateReadiness } = modelApi;
-        const { buildPlanSchedule, buildReleaseTopicNavigation, daysBetween, formatDate, formatDayName, formatDuration, getModuleWeekAllocations, getTimelineMonths, getVisibleGanttModules, getWeekAgenda } = plannerApi;
+        const { buildPlanSchedule, buildGanttChains, buildReleaseTopicNavigation, daysBetween, formatDate, formatDayName, formatDuration, getModuleWeekAllocations, getTimelineMonths, getVisibleGanttModules, getWeekAgenda } = plannerApi;
         const { buildActualWorkLogPresentation, buildAllocationClassNames, buildAllocationReleasePresentation, buildModuleWorkPackagePresentation, buildReleaseComparisonPresentation, buildWorkPackageComparisonPresentation, buildWeeklyActualWorkPresentation, formatElapsedSeconds, releaseComparisonChange, releaseComparisonSection, topicIssueLinks, workPackageIssueLinks } = releasePresentationApi;
         const { normalizeDatabasePath } = configurationApi;
         const { releaseGuide, releaseGuideCases } = releaseGuideApi;
@@ -4739,6 +4905,9 @@
             'releaseTopicIndex',
             'releaseTopicIndexContent',
             'ganttTimeline',
+            'ganttVariance',
+            'ganttTooltip',
+            'ganttLegend',
             'ganttTitle',
             'appTitle',
             'appDescription',
@@ -5869,7 +6038,9 @@
                 selectedWeekIndex = location.weekIndex;
                 selectedActualWeekStart = null;
                 selectedActualActivityId = null;
-                openGanttWeek(`module:${topic.moduleId}`, `planned-topic-${topic.id}`);
+                const key = currentDatabase.releasePlan?.ganttHistory
+                    ? 'planned:' + topic.id + ':' + location.weekIndex : 'module:' + topic.moduleId;
+                openGanttWeek(key, `planned-topic-${topic.id}`);
             } else {
                 selectedModuleId = null;
                 selectedActualWeekStart = location.weekStart;
@@ -6132,7 +6303,186 @@
             });
         }
 
+        const ganttStates = {
+            planned: 'Pianificata', rescheduled: 'Attività ripianificata', partial: 'Parte documentata',
+            in_progress: 'In corso', complete: 'Completata', unverified: 'Esito non documentato',
+            not_executed: 'Non svolta', suspended: 'Sospesa', cancelled: 'Annullata', deferred: 'Rinviata'
+        };
+
+        function barDates(bar) {
+            const date = value => formatDate(value, currentDatabase.metadata.locale, { year: true });
+            return date(bar.startDate) + ' – ' + date(bar.endDate);
+        }
+
+        function barDescription(row, index) {
+            const bar = row.bars[index];
+            const previous = bar.previous;
+            const next = row.bars.filter(b => b.previous === bar);
+            const activity = bar.activity;
+            const lines = [bar.title, barDates(bar), ganttStates[bar.status] || bar.status];
+            if (activity) lines.push('Periodo storico · ' + reconciliationKindLabel(activity.kind));
+            if (bar.plannedMinutes != null) lines.push('Previste: ' + formatDuration(bar.plannedMinutes));
+            if (bar.recognizedMinutes != null) lines.push('Riconosciute: ' + formatDuration(bar.recognizedMinutes));
+            if (bar.remainingMinutes != null) lines.push('Residuo a fine periodo: ' + formatDuration(bar.remainingMinutes));
+            if (activity) lines.push('Tempo coperto: ' + formatElapsedSeconds(activity.dailyUnionElapsedSeconds));
+            if (row.chain) lines.push('Riesame: ' + ganttStates[row.chain.outcome] + '. ' + row.chain.note);
+            else if (activity) lines.push(activity.summary);
+            if (previous) lines.push((bar.status === 'rescheduled' ? 'Riprende da ' : 'Periodo precedente: ') + barDates(previous));
+            for (const pass of next) lines.push('Periodo successivo: ' + barDates(pass));
+            return lines.join('\n');
+        }
+
+        function hideGanttTooltip() {
+            elements.ganttTooltip.hidden = true;
+        }
+
+        function showGanttTooltip(button) {
+            const tip = elements.ganttTooltip;
+            tip.textContent = button.getAttribute('aria-label');
+            tip.hidden = false;
+            const rect = button.getBoundingClientRect();
+            const left = Math.max(8, Math.min(rect.left, innerWidth - tip.offsetWidth - 8));
+            const top = rect.top > tip.offsetHeight + 12 ? rect.top - tip.offsetHeight - 8 : rect.bottom + 8;
+            tip.style.left = left + 'px';
+            tip.style.top = Math.max(8, Math.min(top, innerHeight - tip.offsetHeight - 8)) + 'px';
+        }
+
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape') hideGanttTooltip();
+        });
+        window.addEventListener('resize', hideGanttTooltip);
+        document.addEventListener('scroll', event => {
+            if (event.target !== elements.ganttTooltip) hideGanttTooltip();
+        }, true);
+
+        function openChainBar(bar, button) {
+            hideGanttTooltip();
+            visitReleaseLocation('weekDetail', button, () => {
+                if (bar.topic) {
+                    selectedActualWeekStart = selectedActualActivityId = null;
+                    selectedModuleId = bar.moduleId;
+                    selectedWeekIndex = bar.weekIndex;
+                } else {
+                    const ids = new Set(bar.activity.entryIds);
+                    const first = currentDatabase.releasePlan.actualWorkLog.entries
+                        .filter(entry => ids.has(entry.id)).map(entry => entry.date).sort()[0];
+                    const week = currentSchedule.actualWeeks.find(w => w.startDate <= first && first <= w.endDate);
+                    selectedModuleId = null;
+                    selectedActualWeekStart = week?.startDate;
+                    selectedActualActivityId = bar.activity.id;
+                }
+                openGanttWeek(bar.key);
+            });
+        }
+
+        function createChainTrack(row, months, totalDays, startDate) {
+            const track = createGanttTrack(months, totalDays);
+            track.classList.add('chain-track');
+            // Keep short or coincident periods separately focusable without moving their start date.
+            const lanes = [];
+            const ends = new Map();
+            row.bars.forEach((bar, index) => {
+                const left = daysBetween(startDate, bar.startDate) / totalDays * 100;
+                const width = (daysBetween(bar.startDate, bar.endDate) + 1) / totalDays * 100;
+                const lastEnd = ends.get(bar.previous);
+                let lane = lanes.findIndex(end => end <= left);
+                if (lane === -1) lane = lanes.length;
+                lanes[lane] = Math.max(left + width, left + 3000 / Math.max(300, Math.min(800, totalDays * 1.52)));
+                if (lastEnd != null && left - lastEnd > 3 && !row.bars.slice(0, index).some(b => b.previous === bar.previous)) {
+                    const arrow = createElement('span', { className: 'chain-arrow', text: '→', attributes: { 'aria-hidden': 'true' } });
+                    arrow.style.left = lastEnd + '%';
+                    arrow.style.width = (left - lastEnd) + '%';
+                    track.append(arrow);
+                }
+                ends.set(bar, lanes[lane]);
+                const button = createElement('button', {
+                    type: 'button', className: 'gantt__bar chain-bar chain-bar--' + bar.status,
+                    attributes: { id: 'gantt-origin-' + bar.key, 'aria-label': barDescription(row, index) }
+                });
+                button.style.left = 'min(' + left + '%, 100% - 24px)';
+                button.style.top = (5 + lane * 32) + 'px';
+                button.style.width = width + '%';
+                button.addEventListener('mouseenter', () => showGanttTooltip(button));
+                button.addEventListener('focus', () => showGanttTooltip(button));
+                button.addEventListener('blur', hideGanttTooltip);
+                button.addEventListener('mouseleave', hideGanttTooltip);
+                button.addEventListener('click', () => openChainBar(bar, button));
+                ganttButtons.set(bar.key, button);
+                track.append(button);
+            });
+            track.style.height = (lanes.length * 32 + 3) + 'px';
+            return track;
+        }
+
+        function renderChainRows(view, months, totalDays) {
+            const { comparable } = view;
+            const delta = comparable.reduce((n, b) => n + b.recognizedMinutes - b.plannedMinutes, 0);
+            const diff = comparable.length
+                ? (delta > 0 ? '+' : delta < 0 ? '−' : '') + formatDuration(Math.abs(delta)) + ' su ' + comparable.length + ' periodi confrontabili'
+                : 'nessun periodo confrontabile';
+            elements.ganttVariance.replaceChildren(
+                createElement('strong', { text: 'Scostamenti del Gantt' }),
+                createElement('p', { text: 'Parziali: ' + view.partial + ' · Esito non documentato: ' + view.unverified +
+                    ' · Residui senza data: ' + view.undated + ' · Attività ripianificate: ' + view.replannedCount +
+                    ' (' + formatDuration(view.replannedMinutes) + ' di lavoro futuro, già nel piano).' }),
+                createElement('p', { text: 'Ore riconosciute meno previste: ' + diff +
+                    '. Ore spostate e ritardo medio non determinabili senza una scadenza e una quota originarie confrontabili. Nessuno slittamento del rilascio dedotto.' })
+            );
+            elements.ganttLegend.replaceChildren(...['partial', 'complete', 'planned', 'rescheduled', 'unverified'].map(status =>
+                createElement('span', { className: 'chain-bar--' + status, text: ganttStates[status] })));
+            for (const row of view.rows) {
+                const { chain, bars } = row;
+                const planned = bars.filter(b => b.topic);
+                const wpIds = row.topics.flatMap(t => t.workPackageIds);
+                for (const b of bars) {
+                    if (b.activity) wpIds.push(...currentTopicNavigation.activities.get(b.activity.id).workPackageIds);
+                }
+                const label = createElement('div', { attributes: { role: 'cell' } }, [
+                    createElement('strong', { className: 'gantt__module-title', text: row.title }),
+                    chain && createElement('span', { className: 'chain-outcome', text: 'Riesame · ' + ganttStates[chain.outcome] }),
+                    workPackageTargets(wpIds),
+                    linkList([...new Map(row.topics.flatMap(t => topicIssueLinks(currentDatabase.releasePlan, t.id))
+                        .map(link => [link.href, link])).values()])
+                ]);
+                if (chain) {
+                    const review = createElement('details', { className: 'gantt__wp-snapshot' }, [
+                        createElement('summary', { text: chain.outcome === 'partial' ? 'Da verificare' : 'Esito e riferimenti' }),
+                        createElement('p', { text: chain.note }), createElement('p', { text: chain.evidence })
+                    ]);
+                    for (const id of chain.relatedActivityIds) {
+                        const activity = currentSchedule.actualActivities.find(a => a.id === id);
+                        review.append(releaseTargetLink('gantt-origin-actual:' + id, activity.title));
+                    }
+                    for (const id of chain.relatedTopicIds) {
+                        const target = view.byTopic.get(id);
+                        review.append(releaseTargetLink(target ? 'gantt-origin-' + target.key : 'topic-index-' + id,
+                            currentTopicNavigation.topics.get(id).title));
+                    }
+                    label.append(review);
+                }
+                const effort = createElement('div', { attributes: { role: 'cell' } });
+                const dates = createElement('div', { attributes: { role: 'cell' } });
+                if (planned.length) effort.append(createElement('strong', {
+                    text: formatDuration(planned.reduce((sum, b) => sum + b.plannedMinutes, 0)) + ' residue'
+                }));
+                for (const b of bars) {
+                    if (b.activity) effort.append(createElement('small', {
+                        text: formatElapsedSeconds(b.activity.dailyUnionElapsedSeconds) + ' coperto'
+                    }));
+                    dates.append(createElement('small', { text: barDates(b) }));
+                }
+                elements.ganttRows.append(createElement('div', {
+                    className: 'gantt__row chain-row', attributes: { role: 'row', id: 'chain-' + row.id }
+                }, [label, effort, dates, createChainTrack(row, months, totalDays, view.startDate)]));
+            }
+        }
+
         function renderGantt() {
+            hideGanttTooltip();
+            const view = buildGanttChains(currentDatabase, currentSchedule, currentTopicNavigation);
+            setHidden(elements.ganttVariance, !view);
+            setHidden(elements.ganttLegend, !view);
+            elements.ganttTable.querySelector('[role="columnheader"]').textContent = view ? 'Attività' : 'Modulo';
             clear(elements.ganttRows);
             ganttButtons.clear();
             renderReleaseSectionComparison(elements.ganttComparison, currentDatabase.releasePlan, 'gantt');
@@ -6142,11 +6492,13 @@
             setHidden(elements.ganttTable, empty);
             if (empty) return;
 
-            const totalDays = Math.max(1, daysBetween(currentSchedule.startDate, currentSchedule.endDate) + 1);
+            const range = view || currentSchedule;
+            const totalDays = Math.max(1, daysBetween(range.startDate, range.endDate) + 1);
             const locale = currentDatabase.metadata.locale;
-            const months = getTimelineMonths(currentSchedule.startDate, currentSchedule.endDate, locale);
+            const months = getTimelineMonths(range.startDate, range.endDate, locale);
             elements.ganttTable.style.setProperty('--timeline-min', `${Math.max(300, Math.min(800, totalDays * 1.52))}px`);
             elements.ganttTimeline.replaceChildren(createGanttTrack(months, totalDays, true));
+            if (view) return renderChainRows(view, months, totalDays);
 
             currentSchedule.actualActivities.forEach(activity => {
                 const track = createGanttTrack(months, totalDays);
@@ -6355,6 +6707,12 @@
 
         function renderSelectedWeek() {
             clear(elements.weekDetail);
+            if (ganttOrigin && currentDatabase.releasePlan?.ganttHistory && ganttButtons.has(ganttOrigin)) {
+                elements.weekDetail.append(createElement('details', { className: 'chain-origin' }, [
+                    createElement('summary', { text: 'Periodo selezionato nel Gantt' }),
+                    createElement('p', { text: ganttButtons.get(ganttOrigin).getAttribute('aria-label') })
+                ]));
+            }
             if (ganttOrigin && !ganttButtons.has(ganttOrigin)) {
                 returnToGantt();
                 return;

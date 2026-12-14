@@ -11,6 +11,7 @@ import {
 } from './model.js';
 import {
     buildPlanSchedule,
+    buildGanttChains,
     buildReleaseTopicNavigation,
     daysBetween,
     formatDate,
@@ -49,6 +50,9 @@ const elements = Object.fromEntries([
     'releaseTopicIndex',
     'releaseTopicIndexContent',
     'ganttTimeline',
+    'ganttVariance',
+    'ganttTooltip',
+    'ganttLegend',
     'ganttTitle',
     'appTitle',
     'appDescription',
@@ -1179,7 +1183,9 @@ function openTopicLocation(topic, type) {
         selectedWeekIndex = location.weekIndex;
         selectedActualWeekStart = null;
         selectedActualActivityId = null;
-        openGanttWeek(`module:${topic.moduleId}`, `planned-topic-${topic.id}`);
+        const key = currentDatabase.releasePlan?.ganttHistory
+            ? 'planned:' + topic.id + ':' + location.weekIndex : 'module:' + topic.moduleId;
+        openGanttWeek(key, `planned-topic-${topic.id}`);
     } else {
         selectedModuleId = null;
         selectedActualWeekStart = location.weekStart;
@@ -1442,7 +1448,186 @@ function reconciliationEvidenceBadge(activity) {
     });
 }
 
+const ganttStates = {
+    planned: 'Pianificata', rescheduled: 'Attività ripianificata', partial: 'Parte documentata',
+    in_progress: 'In corso', complete: 'Completata', unverified: 'Esito non documentato',
+    not_executed: 'Non svolta', suspended: 'Sospesa', cancelled: 'Annullata', deferred: 'Rinviata'
+};
+
+function barDates(bar) {
+    const date = value => formatDate(value, currentDatabase.metadata.locale, { year: true });
+    return date(bar.startDate) + ' – ' + date(bar.endDate);
+}
+
+function barDescription(row, index) {
+    const bar = row.bars[index];
+    const previous = bar.previous;
+    const next = row.bars.filter(b => b.previous === bar);
+    const activity = bar.activity;
+    const lines = [bar.title, barDates(bar), ganttStates[bar.status] || bar.status];
+    if (activity) lines.push('Periodo storico · ' + reconciliationKindLabel(activity.kind));
+    if (bar.plannedMinutes != null) lines.push('Previste: ' + formatDuration(bar.plannedMinutes));
+    if (bar.recognizedMinutes != null) lines.push('Riconosciute: ' + formatDuration(bar.recognizedMinutes));
+    if (bar.remainingMinutes != null) lines.push('Residuo a fine periodo: ' + formatDuration(bar.remainingMinutes));
+    if (activity) lines.push('Tempo coperto: ' + formatElapsedSeconds(activity.dailyUnionElapsedSeconds));
+    if (row.chain) lines.push('Riesame: ' + ganttStates[row.chain.outcome] + '. ' + row.chain.note);
+    else if (activity) lines.push(activity.summary);
+    if (previous) lines.push((bar.status === 'rescheduled' ? 'Riprende da ' : 'Periodo precedente: ') + barDates(previous));
+    for (const pass of next) lines.push('Periodo successivo: ' + barDates(pass));
+    return lines.join('\n');
+}
+
+function hideGanttTooltip() {
+    elements.ganttTooltip.hidden = true;
+}
+
+function showGanttTooltip(button) {
+    const tip = elements.ganttTooltip;
+    tip.textContent = button.getAttribute('aria-label');
+    tip.hidden = false;
+    const rect = button.getBoundingClientRect();
+    const left = Math.max(8, Math.min(rect.left, innerWidth - tip.offsetWidth - 8));
+    const top = rect.top > tip.offsetHeight + 12 ? rect.top - tip.offsetHeight - 8 : rect.bottom + 8;
+    tip.style.left = left + 'px';
+    tip.style.top = Math.max(8, Math.min(top, innerHeight - tip.offsetHeight - 8)) + 'px';
+}
+
+document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') hideGanttTooltip();
+});
+window.addEventListener('resize', hideGanttTooltip);
+document.addEventListener('scroll', event => {
+    if (event.target !== elements.ganttTooltip) hideGanttTooltip();
+}, true);
+
+function openChainBar(bar, button) {
+    hideGanttTooltip();
+    visitReleaseLocation('weekDetail', button, () => {
+        if (bar.topic) {
+            selectedActualWeekStart = selectedActualActivityId = null;
+            selectedModuleId = bar.moduleId;
+            selectedWeekIndex = bar.weekIndex;
+        } else {
+            const ids = new Set(bar.activity.entryIds);
+            const first = currentDatabase.releasePlan.actualWorkLog.entries
+                .filter(entry => ids.has(entry.id)).map(entry => entry.date).sort()[0];
+            const week = currentSchedule.actualWeeks.find(w => w.startDate <= first && first <= w.endDate);
+            selectedModuleId = null;
+            selectedActualWeekStart = week?.startDate;
+            selectedActualActivityId = bar.activity.id;
+        }
+        openGanttWeek(bar.key);
+    });
+}
+
+function createChainTrack(row, months, totalDays, startDate) {
+    const track = createGanttTrack(months, totalDays);
+    track.classList.add('chain-track');
+    // Keep short or coincident periods separately focusable without moving their start date.
+    const lanes = [];
+    const ends = new Map();
+    row.bars.forEach((bar, index) => {
+        const left = daysBetween(startDate, bar.startDate) / totalDays * 100;
+        const width = (daysBetween(bar.startDate, bar.endDate) + 1) / totalDays * 100;
+        const lastEnd = ends.get(bar.previous);
+        let lane = lanes.findIndex(end => end <= left);
+        if (lane === -1) lane = lanes.length;
+        lanes[lane] = Math.max(left + width, left + 3000 / Math.max(300, Math.min(800, totalDays * 1.52)));
+        if (lastEnd != null && left - lastEnd > 3 && !row.bars.slice(0, index).some(b => b.previous === bar.previous)) {
+            const arrow = createElement('span', { className: 'chain-arrow', text: '→', attributes: { 'aria-hidden': 'true' } });
+            arrow.style.left = lastEnd + '%';
+            arrow.style.width = (left - lastEnd) + '%';
+            track.append(arrow);
+        }
+        ends.set(bar, lanes[lane]);
+        const button = createElement('button', {
+            type: 'button', className: 'gantt__bar chain-bar chain-bar--' + bar.status,
+            attributes: { id: 'gantt-origin-' + bar.key, 'aria-label': barDescription(row, index) }
+        });
+        button.style.left = 'min(' + left + '%, 100% - 24px)';
+        button.style.top = (5 + lane * 32) + 'px';
+        button.style.width = width + '%';
+        button.addEventListener('mouseenter', () => showGanttTooltip(button));
+        button.addEventListener('focus', () => showGanttTooltip(button));
+        button.addEventListener('blur', hideGanttTooltip);
+        button.addEventListener('mouseleave', hideGanttTooltip);
+        button.addEventListener('click', () => openChainBar(bar, button));
+        ganttButtons.set(bar.key, button);
+        track.append(button);
+    });
+    track.style.height = (lanes.length * 32 + 3) + 'px';
+    return track;
+}
+
+function renderChainRows(view, months, totalDays) {
+    const { comparable } = view;
+    const delta = comparable.reduce((n, b) => n + b.recognizedMinutes - b.plannedMinutes, 0);
+    const diff = comparable.length
+        ? (delta > 0 ? '+' : delta < 0 ? '−' : '') + formatDuration(Math.abs(delta)) + ' su ' + comparable.length + ' periodi confrontabili'
+        : 'nessun periodo confrontabile';
+    elements.ganttVariance.replaceChildren(
+        createElement('strong', { text: 'Scostamenti del Gantt' }),
+        createElement('p', { text: 'Parziali: ' + view.partial + ' · Esito non documentato: ' + view.unverified +
+            ' · Residui senza data: ' + view.undated + ' · Attività ripianificate: ' + view.replannedCount +
+            ' (' + formatDuration(view.replannedMinutes) + ' di lavoro futuro, già nel piano).' }),
+        createElement('p', { text: 'Ore riconosciute meno previste: ' + diff +
+            '. Ore spostate e ritardo medio non determinabili senza una scadenza e una quota originarie confrontabili. Nessuno slittamento del rilascio dedotto.' })
+    );
+    elements.ganttLegend.replaceChildren(...['partial', 'complete', 'planned', 'rescheduled', 'unverified'].map(status =>
+        createElement('span', { className: 'chain-bar--' + status, text: ganttStates[status] })));
+    for (const row of view.rows) {
+        const { chain, bars } = row;
+        const planned = bars.filter(b => b.topic);
+        const wpIds = row.topics.flatMap(t => t.workPackageIds);
+        for (const b of bars) {
+            if (b.activity) wpIds.push(...currentTopicNavigation.activities.get(b.activity.id).workPackageIds);
+        }
+        const label = createElement('div', { attributes: { role: 'cell' } }, [
+            createElement('strong', { className: 'gantt__module-title', text: row.title }),
+            chain && createElement('span', { className: 'chain-outcome', text: 'Riesame · ' + ganttStates[chain.outcome] }),
+            workPackageTargets(wpIds),
+            linkList([...new Map(row.topics.flatMap(t => topicIssueLinks(currentDatabase.releasePlan, t.id))
+                .map(link => [link.href, link])).values()])
+        ]);
+        if (chain) {
+            const review = createElement('details', { className: 'gantt__wp-snapshot' }, [
+                createElement('summary', { text: chain.outcome === 'partial' ? 'Da verificare' : 'Esito e riferimenti' }),
+                createElement('p', { text: chain.note }), createElement('p', { text: chain.evidence })
+            ]);
+            for (const id of chain.relatedActivityIds) {
+                const activity = currentSchedule.actualActivities.find(a => a.id === id);
+                review.append(releaseTargetLink('gantt-origin-actual:' + id, activity.title));
+            }
+            for (const id of chain.relatedTopicIds) {
+                const target = view.byTopic.get(id);
+                review.append(releaseTargetLink(target ? 'gantt-origin-' + target.key : 'topic-index-' + id,
+                    currentTopicNavigation.topics.get(id).title));
+            }
+            label.append(review);
+        }
+        const effort = createElement('div', { attributes: { role: 'cell' } });
+        const dates = createElement('div', { attributes: { role: 'cell' } });
+        if (planned.length) effort.append(createElement('strong', {
+            text: formatDuration(planned.reduce((sum, b) => sum + b.plannedMinutes, 0)) + ' residue'
+        }));
+        for (const b of bars) {
+            if (b.activity) effort.append(createElement('small', {
+                text: formatElapsedSeconds(b.activity.dailyUnionElapsedSeconds) + ' coperto'
+            }));
+            dates.append(createElement('small', { text: barDates(b) }));
+        }
+        elements.ganttRows.append(createElement('div', {
+            className: 'gantt__row chain-row', attributes: { role: 'row', id: 'chain-' + row.id }
+        }, [label, effort, dates, createChainTrack(row, months, totalDays, view.startDate)]));
+    }
+}
+
 function renderGantt() {
+    hideGanttTooltip();
+    const view = buildGanttChains(currentDatabase, currentSchedule, currentTopicNavigation);
+    setHidden(elements.ganttVariance, !view);
+    setHidden(elements.ganttLegend, !view);
+    elements.ganttTable.querySelector('[role="columnheader"]').textContent = view ? 'Attività' : 'Modulo';
     clear(elements.ganttRows);
     ganttButtons.clear();
     renderReleaseSectionComparison(elements.ganttComparison, currentDatabase.releasePlan, 'gantt');
@@ -1452,11 +1637,13 @@ function renderGantt() {
     setHidden(elements.ganttTable, empty);
     if (empty) return;
 
-    const totalDays = Math.max(1, daysBetween(currentSchedule.startDate, currentSchedule.endDate) + 1);
+    const range = view || currentSchedule;
+    const totalDays = Math.max(1, daysBetween(range.startDate, range.endDate) + 1);
     const locale = currentDatabase.metadata.locale;
-    const months = getTimelineMonths(currentSchedule.startDate, currentSchedule.endDate, locale);
+    const months = getTimelineMonths(range.startDate, range.endDate, locale);
     elements.ganttTable.style.setProperty('--timeline-min', `${Math.max(300, Math.min(800, totalDays * 1.52))}px`);
     elements.ganttTimeline.replaceChildren(createGanttTrack(months, totalDays, true));
+    if (view) return renderChainRows(view, months, totalDays);
 
     currentSchedule.actualActivities.forEach(activity => {
         const track = createGanttTrack(months, totalDays);
@@ -1665,6 +1852,12 @@ function renderSelectedActualWeek() {
 
 function renderSelectedWeek() {
     clear(elements.weekDetail);
+    if (ganttOrigin && currentDatabase.releasePlan?.ganttHistory && ganttButtons.has(ganttOrigin)) {
+        elements.weekDetail.append(createElement('details', { className: 'chain-origin' }, [
+            createElement('summary', { text: 'Periodo selezionato nel Gantt' }),
+            createElement('p', { text: ganttButtons.get(ganttOrigin).getAttribute('aria-label') })
+        ]));
+    }
     if (ganttOrigin && !ganttButtons.has(ganttOrigin)) {
         returnToGantt();
         return;

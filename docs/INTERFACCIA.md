@@ -130,6 +130,12 @@ Ogni giorno presenta una riga sintetica per ruolo. La seconda colonna riporta il
 
 ## Diagramma di Gantt
 
+Nei piani di rilascio v9 la riga segue una singola attività nel tempo. I passaggi documentati restano distinti; le frecce collegano i periodi e il colore indica lo stato. Le barre future usano le settimane con minuti assegnati. Un anticipo non è un ritardo. «Esito e riferimenti» distingue il riesame di oggi dallo stato di allora: un esito non documentato non dimostra che il lavoro non sia stato svolto. I rinvii senza data rimangono senza barra futura.
+
+Passa il puntatore sulla barra o raggiungila con Tab per leggere il periodo. Escape chiude il tooltip. Clic, Invio o tocco aprono la settimana; in «Periodo selezionato nel Gantt» trovi le stesse informazioni anche al tocco. «Torna al Gantt» riporta alla barra di origine. I rimandi tra righe non duplicano il lavoro.
+
+In «Che cosa significa oggi» lo scostamento confronta minuti riconosciuti e minuti previsti dello stesso passaggio, solo quando entrambi sono documentati. Il tempo coperto riguarda invece gli intervalli effettivi. Senza una cifra attestata non si presume uno zero. Le versioni precedenti conservano la vista per modulo descritta sotto.
+
 Il menu **Sezioni** porta alle parti disponibili del piano e rimane raggiungibile durante lo scorrimento. Su schermi stretti si apre con un comando compatto. La timeline scorre orizzontalmente quando necessario; intestazione e barre condividono la stessa scala. Gennaio espone l'anno breve, ad esempio **GEN 27** oppure **G 27**.
 
 Le righe del Gantt scorrono in una regione interna mentre intestazioni e mesi restano visibili. L'indice delle attività conserva i rimandi ai WP, anche senza issue o date. Dai WP si può aprire la settimana esatta o la voce attestata che corrisponde al topic; se esiste soltanto una riconciliazione aggregata, il rimando non afferma che esista un singolo intervallo. Gate e milestone rimandano alle evidenze di rilascio pertinenti senza cambiare le condizioni del piano.
