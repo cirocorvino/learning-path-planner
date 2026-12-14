@@ -909,6 +909,9 @@
                 partialOrDormant: normalizeStringList(source.partialOrDormant, `${path}.partialOrDormant`, 1000),
                 nextGateBlockers: normalizeStringList(source.nextGateBlockers, `${path}.nextGateBlockers`, 1000),
                 nextStep: requiredString(source.nextStep, `${path}.nextStep`, 1500),
+                ...(Object.hasOwn(source, 'decisionRequired')
+                    ? { decisionRequired: requiredString(source.decisionRequired, `${path}.decisionRequired`, 1500) }
+                    : {}),
                 readiness
             };
         }

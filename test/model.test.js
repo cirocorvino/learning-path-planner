@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import test from 'node:test';
+import { PlannerStore } from '../js/store.js';
 import { buildGanttChains, buildPlanSchedule, buildReleaseTopicNavigation, getWeekAgenda } from '../js/planner.js';
 
 import {
@@ -802,6 +803,34 @@ function historyDatabase() {
     })) };
     return db;
 }
+
+test('v9: Salva e riapri conserva la decisione originale solo se presente', async t => {
+    let download;
+    t.mock.method(URL, 'createObjectURL', blob => {
+        download = blob;
+        return 'blob:download';
+    });
+    const previous = globalThis.document;
+    globalThis.document = { createElement: () => ({ click() {} }) };
+    t.after(() => {
+        if (previous === undefined) delete globalThis.document;
+        else globalThis.document = previous;
+    });
+    for (const withDecision of [true, false]) {
+        const original = normalizeDatabase(historyDatabase()).database;
+        if (withDecision) original.releasePlan.releaseStatus.decisionRequired = 'Confermare le soglie.';
+        const name = 'organizer-data.json';
+        const store = new PlannerStore();
+        await store.loadDatabaseFile({ name, text: async () => JSON.stringify(original) });
+        await store.save();
+        const exported = JSON.parse(await download.text());
+        original.metadata.updatedAt = exported.metadata.updatedAt;
+        assert.deepEqual(exported, original);
+        const reopened = new PlannerStore();
+        await reopened.loadDatabaseFile({ name, text: () => download.text() });
+        assert.deepEqual(reopened.database, original);
+    }
+});
 
 test('v9: catene senza perdita, ore sconosciute distinte da zero, agenda invariata', () => {
     const input = historyDatabase();
