@@ -445,7 +445,10 @@ export function buildGanttChains(database, schedule, navigation) {
             row.bars.push({
                 key: 'actual:' + key, activity: item, title: item.title,
                 startDate: item.startDate, endDate: item.endDate,
-                status: item.status, plannedMinutes: item.baselinePlannedMinutes,
+                completedInPeriod: period?.completedInPeriod === true,
+                status: item.evidenceVerified || period?.completedInPeriod === true
+                    ? 'complete' : item.status === 'complete' ? 'unverified' : item.status,
+                plannedMinutes: item.baselinePlannedMinutes,
                 recognizedMinutes: period?.recognizedMinutes ?? null,
                 remainingMinutes: period?.remainingMinutes ?? null
             });

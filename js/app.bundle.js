@@ -1540,7 +1540,7 @@
             return { topicIssues, pullRequests };
         }
 
-        function normalizeGanttHistory(input, topicIds, reconciliation) {
+        function normalizeGanttHistory(input, topicIds, reconciliation, actualWorkLog) {
             const path = 'releasePlan.ganttHistory';
             const source = requireObject(input, path);
             if (source.version !== 1) throw new Error(path + ': versione non supportata.');
@@ -1580,9 +1580,21 @@
                         if (!Number.isSafeInteger(value) || value < 0) throw new Error(at + '.' + key + ': minuti non validi.');
                         return value;
                     }
-                    return { activityId: activity.id, recognizedMinutes: minutes('recognizedMinutes'), remainingMinutes: minutes('remainingMinutes') };
+                    const period = { activityId: activity.id, recognizedMinutes: minutes('recognizedMinutes'), remainingMinutes: minutes('remainingMinutes') };
+                    if (Object.hasOwn(item, 'completedInPeriod')) {
+                        if (item.completedInPeriod !== true || chain.outcome !== 'complete' || period.remainingMinutes > 0) {
+                            throw new Error(at + '.completedInPeriod: chiusura non valida.');
+                        }
+                        period.completedInPeriod = true;
+                    }
+                    return period;
                 });
                 if (periods.length !== activityIds.length) throw new Error(at + ': periodi incompleti.');
+                const closure = periods.find(period => period.completedInPeriod);
+                if (closure && periods.some(period => period !== closure && (period.completedInPeriod ||
+                    summarizeReconciliationEvidence({ actualWorkLog }, activities.get(period.activityId)).verified))) {
+                    throw new Error(at + '.completedInPeriod: più periodi di chiusura.');
+                }
                 return {
                     id, activityIds, topicIds: owned, relatedTopicIds, relatedActivityIds, periods,
                     outcome: chain.outcome, note: requiredString(chain.note, at + '.note', 1200),
@@ -2224,7 +2236,7 @@
             return {
                 schemaVersion: releasePlanSchemaVersion,
                 ...(releasePlanSchemaVersion >= 9
-                    ? { ganttHistory: normalizeGanttHistory(source.ganttHistory, topicIds, scheduleReconciliation) }
+                    ? { ganttHistory: normalizeGanttHistory(source.ganttHistory, topicIds, scheduleReconciliation, actualWorkLog) }
                     : {}),
                 sourceSnapshot,
                 ...(hasSnapshotComparison ? { latestComparison } : {}),
@@ -2964,7 +2976,10 @@
                     row.bars.push({
                         key: 'actual:' + key, activity: item, title: item.title,
                         startDate: item.startDate, endDate: item.endDate,
-                        status: item.status, plannedMinutes: item.baselinePlannedMinutes,
+                        completedInPeriod: period?.completedInPeriod === true,
+                        status: item.evidenceVerified || period?.completedInPeriod === true
+                            ? 'complete' : item.status === 'complete' ? 'unverified' : item.status,
+                        plannedMinutes: item.baselinePlannedMinutes,
                         recognizedMinutes: period?.recognizedMinutes ?? null,
                         remainingMinutes: period?.remainingMinutes ?? null
                     });
@@ -6308,7 +6323,7 @@
         }
 
         const ganttStates = {
-            planned: 'Pianificata', rescheduled: 'Attività ripianificata', partial: 'Parte documentata',
+            planned: 'Pianificata', rescheduled: 'Attività ripianificata', partial: 'Attività in parte documentata',
             in_progress: 'In corso', complete: 'Completata', unverified: 'Esito non documentato',
             not_executed: 'Non svolta', suspended: 'Sospesa', cancelled: 'Annullata', deferred: 'Rinviata'
         };
@@ -6317,7 +6332,8 @@
             if (!activity) return null;
             const completed = chain ? chain.outcome === 'complete' : activity.evidenceVerified;
             const status = activity.status === 'complete' ? 'unverified' : activity.status;
-            const label = chain ? 'Riesame · ' + ganttStates[chain.outcome] : ganttStates[status];
+            const label = chain && chain.outcome !== 'partial' ? 'Riesame · ' + ganttStates[chain.outcome]
+                : ganttStates[chain?.outcome ?? status];
             return createElement('span', {
                 className: 'release-evidence-badge' + (completed ? ' release-evidence-badge--verified' : ''),
                 text: completed ? '✓ Attività completata' : label || ganttStates.unverified
@@ -6341,7 +6357,12 @@
             if (bar.remainingMinutes != null) lines.push('Residuo a fine periodo: ' + formatDuration(bar.remainingMinutes));
             if (activity) lines.push('Tempo coperto: ' + formatElapsedSeconds(activity.dailyUnionElapsedSeconds));
             if (row.chain) {
-                lines.push('Riesame: ' + ganttStates[row.chain.outcome] + '. ' + row.chain.note);
+                if (activity) lines.push('Stato originario: ' + ganttStates[activity.status]);
+                const review = bar.completedInPeriod ? 'Completata in questo periodo'
+                    : activity && row.chain.outcome === 'complete' && bar.status !== 'complete'
+                        ? 'Attività completata, chiusura non attestata in questo periodo'
+                        : ganttStates[row.chain.outcome];
+                lines.push('Riesame: ' + review, 'Motivo: ' + row.chain.note);
                 lines.push('Riferimento del riesame: ' + row.chain.evidence);
             } else if (activity) {
                 lines.push(activity.summary);

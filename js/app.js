@@ -1449,7 +1449,7 @@ function reconciliationEvidenceBadge(activity) {
 }
 
 const ganttStates = {
-    planned: 'Pianificata', rescheduled: 'Attività ripianificata', partial: 'Parte documentata',
+    planned: 'Pianificata', rescheduled: 'Attività ripianificata', partial: 'Attività in parte documentata',
     in_progress: 'In corso', complete: 'Completata', unverified: 'Esito non documentato',
     not_executed: 'Non svolta', suspended: 'Sospesa', cancelled: 'Annullata', deferred: 'Rinviata'
 };
@@ -1458,7 +1458,8 @@ function ganttActivityBadge(activity, chain) {
     if (!activity) return null;
     const completed = chain ? chain.outcome === 'complete' : activity.evidenceVerified;
     const status = activity.status === 'complete' ? 'unverified' : activity.status;
-    const label = chain ? 'Riesame · ' + ganttStates[chain.outcome] : ganttStates[status];
+    const label = chain && chain.outcome !== 'partial' ? 'Riesame · ' + ganttStates[chain.outcome]
+        : ganttStates[chain?.outcome ?? status];
     return createElement('span', {
         className: 'release-evidence-badge' + (completed ? ' release-evidence-badge--verified' : ''),
         text: completed ? '✓ Attività completata' : label || ganttStates.unverified
@@ -1482,7 +1483,12 @@ function barDescription(row, index) {
     if (bar.remainingMinutes != null) lines.push('Residuo a fine periodo: ' + formatDuration(bar.remainingMinutes));
     if (activity) lines.push('Tempo coperto: ' + formatElapsedSeconds(activity.dailyUnionElapsedSeconds));
     if (row.chain) {
-        lines.push('Riesame: ' + ganttStates[row.chain.outcome] + '. ' + row.chain.note);
+        if (activity) lines.push('Stato originario: ' + ganttStates[activity.status]);
+        const review = bar.completedInPeriod ? 'Completata in questo periodo'
+            : activity && row.chain.outcome === 'complete' && bar.status !== 'complete'
+                ? 'Attività completata, chiusura non attestata in questo periodo'
+                : ganttStates[row.chain.outcome];
+        lines.push('Riesame: ' + review, 'Motivo: ' + row.chain.note);
         lines.push('Riferimento del riesame: ' + row.chain.evidence);
     } else if (activity) {
         lines.push(activity.summary);

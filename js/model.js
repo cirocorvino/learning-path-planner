@@ -1535,7 +1535,7 @@ function normalizeIssueTrace(input, topicIds, workPackageIds) {
     return { topicIssues, pullRequests };
 }
 
-function normalizeGanttHistory(input, topicIds, reconciliation) {
+function normalizeGanttHistory(input, topicIds, reconciliation, actualWorkLog) {
     const path = 'releasePlan.ganttHistory';
     const source = requireObject(input, path);
     if (source.version !== 1) throw new Error(path + ': versione non supportata.');
@@ -1575,9 +1575,21 @@ function normalizeGanttHistory(input, topicIds, reconciliation) {
                 if (!Number.isSafeInteger(value) || value < 0) throw new Error(at + '.' + key + ': minuti non validi.');
                 return value;
             }
-            return { activityId: activity.id, recognizedMinutes: minutes('recognizedMinutes'), remainingMinutes: minutes('remainingMinutes') };
+            const period = { activityId: activity.id, recognizedMinutes: minutes('recognizedMinutes'), remainingMinutes: minutes('remainingMinutes') };
+            if (Object.hasOwn(item, 'completedInPeriod')) {
+                if (item.completedInPeriod !== true || chain.outcome !== 'complete' || period.remainingMinutes > 0) {
+                    throw new Error(at + '.completedInPeriod: chiusura non valida.');
+                }
+                period.completedInPeriod = true;
+            }
+            return period;
         });
         if (periods.length !== activityIds.length) throw new Error(at + ': periodi incompleti.');
+        const closure = periods.find(period => period.completedInPeriod);
+        if (closure && periods.some(period => period !== closure && (period.completedInPeriod ||
+            summarizeReconciliationEvidence({ actualWorkLog }, activities.get(period.activityId)).verified))) {
+            throw new Error(at + '.completedInPeriod: più periodi di chiusura.');
+        }
         return {
             id, activityIds, topicIds: owned, relatedTopicIds, relatedActivityIds, periods,
             outcome: chain.outcome, note: requiredString(chain.note, at + '.note', 1200),
@@ -2219,7 +2231,7 @@ function normalizeReleasePlan(input, topicIds, moduleIds) {
     return {
         schemaVersion: releasePlanSchemaVersion,
         ...(releasePlanSchemaVersion >= 9
-            ? { ganttHistory: normalizeGanttHistory(source.ganttHistory, topicIds, scheduleReconciliation) }
+            ? { ganttHistory: normalizeGanttHistory(source.ganttHistory, topicIds, scheduleReconciliation, actualWorkLog) }
             : {}),
         sourceSnapshot,
         ...(hasSnapshotComparison ? { latestComparison } : {}),

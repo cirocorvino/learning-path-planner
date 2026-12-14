@@ -821,6 +821,45 @@ test('v9: catene senza perdita, ore sconosciute distinte da zero, agenda invaria
     assert.equal(buildGanttChains(old, buildPlanSchedule(old)), null);
 });
 
+test('v9: la chiusura del riesame vale solo sulla barra attestata', () => {
+    const input = historyDatabase();
+    const history = input.releasePlan.ganttHistory;
+    const second = history.chains.pop();
+    const chain = history.chains[0];
+    chain.activityIds.push(...second.activityIds);
+    chain.periods.push(...second.periods);
+    chain.outcome = 'complete';
+    function statuses() {
+        const db = normalizeDatabase(input).database;
+        const saved = normalizeDatabase(JSON.parse(JSON.stringify(db))).database;
+        assert.deepEqual(saved.releasePlan.ganttHistory, history);
+        const schedule = buildPlanSchedule(saved);
+        const view = buildGanttChains(saved, schedule, buildReleaseTopicNavigation(saved, schedule));
+        return view.rows.find(row => row.id === chain.id).bars.filter(b => b.activity).map(b => b.status);
+    }
+    assert.deepEqual(statuses(), ['partial', 'in_progress']);
+    chain.periods[1].completedInPeriod = true;
+    assert.deepEqual(statuses(), ['partial', 'complete']);
+    chain.periods[0].completedInPeriod = true;
+    assert.throws(() => normalizeDatabase(input), /completedInPeriod/);
+});
+
+test('v9: una chiusura esplicita richiede true, esito completo e nessun residuo positivo', () => {
+    const input = historyDatabase();
+    const chain = input.releasePlan.ganttHistory.chains[0];
+    const period = chain.periods[0];
+    period.completedInPeriod = true;
+    assert.throws(() => normalizeDatabase(input), /completedInPeriod/);
+    chain.outcome = 'complete';
+    for (const value of [false, null, 0, 1, 'true', {}, []]) {
+        period.completedInPeriod = value;
+        assert.throws(() => normalizeDatabase(input), /completedInPeriod/);
+    }
+    period.completedInPeriod = true;
+    period.remainingMinutes = 1;
+    assert.throws(() => normalizeDatabase(input), /completedInPeriod/);
+});
+
 test('v9: respinge cicli, titolari doppi, ID ignoti, date e minuti impossibili', () => {
     for (const mutate of [
         ([a,b]) => { a.relatedActivityIds = b.activityIds; b.relatedActivityIds = a.activityIds; },
